@@ -12,13 +12,18 @@ project(sensor_context)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+if (MSVC)
+    add_compile_options("$<$<C_COMPILER_ID:MSVC>:/utf-8>")
+    add_compile_options("$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
+endif ()
+
 add_library(sensor_context INTERFACE include/sensor/context.h)
 
 # Test executable
 add_executable(test
-        "__test__/test_main.cc"
-        "__test__/test_buffer.cc"
-        "__test__/test_context.cc"
+        "__test__/__main__.cc"
+        "__test__/buffer.test.cc"
+        "__test__/context.test.cc"
 )
 target_include_directories(test PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(test PRIVATE sensor_context)
