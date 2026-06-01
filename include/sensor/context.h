@@ -401,8 +401,13 @@ class processor
      * @param buff 输入数据缓冲区，生命周期由 Context 管理
      * @return 输出数据缓冲区，返回 nullptr 表示终止处理链
      *
+     * 【为什么使用 const std::shared_ptr<const buffer>？】
+     * - const buffer：buffer 在多个 processor / 多线程间共享，要求下游只读。
+     *   若需变换数据，processor 应创建新 buffer（函数式数据流语义）。
+     * - const shared_ptr：返回的引用句柄本身也不可修改，避免意外 reset/reassign，
+     *   进一步保证共享数据在多线程环境下的安全性。
+     *
      * 执行保证：
-     * - 只会在 Context runloop 线程中调用
      * - 同一处理器实例不会被并发调用
      * - 输入 Buffer 内存保证在函数返回前有效
      *
@@ -411,7 +416,7 @@ class processor
      * - 禁止在该方法内执行阻塞 IO
      * - 大计算量任务建议拆分分批处理
      */
-    virtual const std::shared_ptr<buffer> process(const std::shared_ptr<buffer>& buff) = 0;
+    virtual const std::shared_ptr<const buffer> process(const std::shared_ptr<const buffer>& buff) = 0;
 
   private:
     /** @brief Context 弱引用，避免循环引用 */
@@ -707,13 +712,14 @@ class context final
      * 流程：
      * 1. 检查 is_running() 状态
      * 2. shared_lock + m_nodes 查找（验证归属）
-     * 3. 委托给私有 schedule(shared_ptr&)（内部使用版本化缓存实现快速 fan-out）
+     * 3. 委托给私有 schedule(shared_ptr<const buffer>&)（内部使用版本化缓存实现快速 fan-out）
      *
      * @param proc  目标处理器的原始指针（必须是本 context 之前 connect 过的节点）
-     * @param buff  要处理的数据缓冲区（共享所有权）
+     * @param buff  要处理的数据缓冲区（共享所有权，只读）
+     *                  类型为 const buffer，确保数据在 fan-out 到多个下游时不会被修改
      * @return      是否成功提交（proc 存在且属于本 context）
      */
-    bool schedule(const processor* proc, const std::shared_ptr<buffer>& buff)
+    bool schedule(const processor* proc, const std::shared_ptr<const buffer>& buff)
     {
         if (!is_running()) return false;
         if (proc == nullptr) return false;
@@ -728,7 +734,7 @@ class context final
     }
 
   private:
-    bool schedule(const std::shared_ptr<processor>& proc, const std::shared_ptr<buffer>& buff)
+    bool schedule(const std::shared_ptr<processor>& proc, const std::shared_ptr<const buffer>& buff)
     {
         if (!is_running()) return false;
         if (proc == nullptr) return false;

@@ -18,6 +18,7 @@ add_library(sensor_context INTERFACE include/sensor/context.h)
 add_executable(test
         "__test__/test_main.cc"
         "__test__/test_buffer.cc"
+        "__test__/test_context.cc"
 )
 target_include_directories(test PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(test PRIVATE sensor_context)
