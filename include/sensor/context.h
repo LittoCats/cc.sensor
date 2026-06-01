@@ -39,10 +39,10 @@ class context;
  * 陀螺仪、磁力计等多通道传感器，每个通道以固定采样率持续产生数据。
  *
  * 【核心需求】
- * • 单次分配：元数据（buffer 对象）与数据（原始字节）在连续内存中
- * • 类型擦除：通过编译期类型标识（type<T>()）支持泛型访问
- * • 零拷贝视图：通过 std::span<T> 提供类型安全的连续数据视图
- * • RAII 安全：使用 std::shared_ptr 的自定义删除器管理生命周期
+ * - 单次分配：元数据（buffer 对象）与数据（原始字节）在连续内存中
+ * - 类型擦除：通过编译期类型标识（type<T>()）支持泛型访问
+ * - 零拷贝视图：通过 std::span<T> 提供类型安全的连续数据视图
+ * - RAII 安全：使用 std::shared_ptr 的自定义删除器管理生命周期
  *
  *
  * ============================================================================
@@ -52,12 +52,12 @@ class context;
  *
  * ┌──────────────────────────────────────────────────────────────────────────┐
  * │ 单个 uint8_t[] 连续内存块                                                │
- * ├───────────────────────┬──────────────────────────────────────────────────┤
- * │ buffer 元数据         │ 数据区（含末尾 padding）                          │
- * │ (sizeof(buffer) 字节) │ (channels × count × item_size，按 16B 对齐)      │
- * ├───────────────────────┴──────────────────────────────────────────────────┤
- * │ ▲                    ▲                                                 │
- * │ memo (new[])         m_buff = memo + sizeof(buffer)                      │
+ * ├───────────────────────┬───┬──────────────────────────────────────────────┤
+ * │ buffer 元数据         │pad│ 数据区（含末尾 padding）                      │
+ * │ (sizeof(buffer) 字节) │   │ (channels × count × item_size，按 16B 对齐)  │
+ * ├───────────────────────┴───┴──────────────────────────────────────────────┤
+ * │ ▲                        ▲                                             │
+ * │ memo (new[])             m_buff = align_up(memo + sizeof(buffer), 16)    │
  * └──────────────────────────────────────────────────────────────────────────┘
  *
  * 【数据区排列】
@@ -79,9 +79,9 @@ class context;
  * └──────────────────────────────────────────────────────────────────────────┘
  *
  * 【为什么不用 vector / unique_ptr<T[]>？】
- * • 减少内存碎片：一次分配替代两次（元数据 + 数据分离的分配）
- * • 缓存局部性：访问元数据后立即访问数据，减少 cache miss
- * • 原子性：分配或失败整体成功/失败，不存在部分构造状态
+ * - 减少内存碎片：一次分配替代两次（元数据 + 数据分离的分配）
+ * - 缓存局部性：访问元数据后立即访问数据，减少 cache miss
+ * - 原子性：分配或失败整体成功/失败，不存在部分构造状态
  *
  *
  * ============================================================================
@@ -115,14 +115,14 @@ class buffer final
      * @brief 私有构造函数，仅由静态工厂方法 make() 通过 placement new 调用
      *
      * 构造函数仅初始化元数据字段，不分配独立的数据内存。
-     * 数据区指针 m_buff 指向 `this + sizeof(buffer)`，
-     * 即紧随对象之后的连续内存地址。
+     * 数据区指针 m_buff 由 make() 计算并传入，通常为 16B 对齐地址。
      *
      * @param type        编译期类型标识（type<T>() 的返回值，低 5 位包含元素字节大小）
      * @param sample_rate 采样率（Hz），-1 表示无固定采样率
      * @param channels    数据通道数
      * @param stamp       缓冲区中第一帧的帧序号
-     * @param count       批次帧组数数量
+     * @param count       批次帧组数量
+     * @param data_ptr    数据区起始指针（由 make() 保证 16B 对齐）
      */
     buffer(size_t type, double sample_rate, size_t channels, size_t stamp, size_t count, uint8_t* data_ptr) noexcept
         : m_sample_rate(sample_rate), m_channels(channels), m_stamp(stamp), m_count(count), m_type(type), m_buff(data_ptr)
@@ -135,20 +135,21 @@ class buffer final
      *
      * 这是核心工厂方法，执行"单次分配 + placement new"策略：
      * 1. 校验参数约束：channels <= 16384, count < 16384, item_size <= 16
-     * 2. 计算所需总内存：sizeof(buffer) + channels × count × item_size
+     * 2. 计算所需总内存：sizeof(buffer) + padding + aligned_data
+     *    （padding 用于保证数据区 16B 对齐，aligned_data 为数据区按 16B 上对齐后的大小）
      * 3. 分配对齐的连续内存块
      * 4. 在内存块头部 placement new 构造 buffer 对象
      * 5. 利用自定义删除器包装为 std::shared_ptr
      *
      * 【参数约束】
-     * • channels  <= 16384 ：通道数上限
-     * • count     <  16384 ：帧组数上限
-     * • item_size <= 16    ：单个元素字节大小上限（含 16 字节，如 int64_t[2]）
+     * - channels  <= 16384 ：通道数上限
+     * - count     <  16384 ：帧组数上限
+     * - item_size <= 16    ：单个元素字节大小上限（含 16 字节，如 int64_t[2]）
      *
      * 【异常安全保证】
-     * • 参数校验仅在 Debug 模式下通过 assert 进行；Release 构建不做运行时检查
-     * • 内存分配失败时，new 抛出 std::bad_alloc
-     * • buffer 构造函数为 noexcept，不会在 placement new 阶段抛出
+     * - 参数校验仅在 Debug 模式下通过 assert 进行；Release 构建不做运行时检查
+     * - 内存分配失败时，new 抛出 std::bad_alloc
+     * - buffer 构造函数为 noexcept，不会在 placement new 阶段抛出
      *
      * 【自定义删除器说明】
      * std::shared_ptr<buffer>(buff, [memo](buffer*) { delete[] memo; })
@@ -218,8 +219,8 @@ class buffer final
      *   [Ch0_F0, Ch0_F1, ..., Ch0_Fn, Ch1_F0, ..., ChN_Fn]
      *
      * 【安全保证】
-     * • Debug-only：通过 assert 检查 T 与构造时的类型是否匹配。
-     * • Release 不做运行时检查，调用方须保证类型一致，否则行为未定义。
+     * - Debug-only：通过 assert 检查 T 与构造时的类型是否匹配。
+     * - Release 不做运行时检查，调用方须保证类型一致，否则行为未定义。
      *
      * @tparam T 期望的数据元素类型
      * @return std::span<const T> 数据区的只读连续视图
@@ -239,8 +240,8 @@ class buffer final
      * 非 const 版本，返回可写的 std::span<T>。
      *
      * 【安全保证】
-     * • Debug-only：通过 assert 检查 T 与构造时的类型是否匹配。
-     * • Release 不做运行时检查，调用方须保证类型一致，否则行为未定义。
+     * - Debug-only：通过 assert 检查 T 与构造时的类型是否匹配。
+     * - Release 不做运行时检查，调用方须保证类型一致，否则行为未定义。
      *
      * @tparam T 期望的数据元素类型
      * @return std::span<T> 数据区的可写连续视图
@@ -320,7 +321,7 @@ class buffer final
     size_t   m_stamp;          ///< 缓冲区中第一帧的帧序号
     size_t   m_count;          ///< 批次帧组数量
     size_t   m_type;           ///< 编译期类型标识（type<T>() 的编码值，低 5 位包含元素字节大小）
-    uint8_t* m_buff = nullptr; ///< 数据区起始指针，指向对象末尾连续内存
+    uint8_t* m_buff = nullptr; ///< 数据区起始指针，由 make() 保证 16B 对齐
                                ///@}
 
   public:
@@ -328,8 +329,8 @@ class buffer final
      * @brief 返回算术类型的紧凑编译期标识
      *
      * 编码格式：(sign << 5) | (sizeof(numeric) & 0x1f)
-     * • sign = 0 (float), 1 (signed), 2 (unsigned)
-     * • size 占 5 bit，范围 0~31
+     * - sign = 0 (float), 1 (signed), 2 (unsigned)
+     * - size 占 5 bit，范围 0~31
      *
      * 常见类型的编码值：
      *   float:  0x08, double: 0x09
@@ -361,25 +362,26 @@ class buffer final
  * ============================================================================
  *  一、核心设计思想
  * ============================================================================
- * • 纯虚函数 process() 作为处理入口，子类必须实现
- * • 持有 Context 弱引用，避免循环引用导致内存泄漏
+ * - 纯虚函数 process() 作为处理入口，子类必须实现
+ * - 持有 Context 弱引用，避免循环引用导致内存泄漏
  * ============================================================================
  *  二、继承规范
  * ============================================================================
  * 1. 构造函数必须接收 shared_ptr<context> 参数并传递给基类
- * 2. process() 方法不可抛出异常，错误通过返回空 Buffer 表示
+ * 2. process() 不应抛出异常；错误应通过返回空 buffer 表示
+ *    （调用方未做异常捕获，若抛出将直接传播到 relay worker 线程）
  * 3. 子类析构函数必须是 noexcept
  * 4. 不可在构造函数中执行异步操作
  *
  *
  * ============================================================================
- *  四、线程模型与流水线执行
+ *  三、线程模型与流水线执行
  * ============================================================================
- * • process() 永远在 Context 管理的序列化上下文中执行（同一 processor 实例
+ * - process() 永远在 Context 管理的序列化上下文中执行（同一 processor 实例
  *   不会被并发调用，由 relay 以 processor 地址作为 type 键保证）
- * • 当 process() 返回非空 buffer 时，Context 会自动把该 buffer 作为输入，
+ * - 当 process() 返回非空 buffer 时，Context 会自动把该 buffer 作为输入，
  *   调度给该 processor 在提交时刻的所有直接下游（fan-out 自动完成，稳态下极低开销）
- * • 处理器在图中的生命周期由 connect/disconnect 管理：当一个 processor 通过
+ * - 处理器在图中的生命周期由 connect/disconnect 管理：当一个 processor 通过
  *   disconnect 不再有任何上游和下游时，会被 Context 自动移除（释放其强引用）
  *
  * 因此 processor 作者只需专注实现单节点的 process() 逻辑，无需关心
@@ -417,24 +419,26 @@ class processor
 };
 
 /**
+ * @class context
  * @brief 传感器数据处理上下文 —— 有向图处理器流水线运行环境
  *
  * ============================================================================
  *  一、整体架构定位
  * ============================================================================
  * context 是 sensor 模块的核心抽象，负责：
- *   • 管理一组 processor 实例，形成有向处理图（pipeline / DAG with restrictions）
- *   • 提供 buffer 的生命周期管理（侵入式分配已在 buffer 子类实现）
- *   • 通过 schedule() 将数据推入图，并自动驱动下游处理器链式执行
- *   • 保证同一 processor 的 process() 调用永远是串行的（通过 relay 亲和调度实现）
+ *   - 管理一组 processor 实例，形成有向处理图（pipeline / DAG with restrictions）
+ *   - 提供 buffer 的生命周期管理（侵入式分配由 buffer 类实现）
+ *   - 通过 schedule() 将数据推入图，并自动驱动下游处理器链式执行
+ *   - 保证同一 processor 的 process() 调用永远是串行的（通过 relay 亲和调度实现）
  *
  * 典型用法：
- *   auto ctx = context::make_shared();
+ *   auto ctx = context::make([](size_t type, auto&& task) { relay::dispatch(type, std::move(task)); });
  *   auto src = std::make_shared<SomeSourceProcessor>(ctx);
  *   auto proc0 = std::make_shared<FilterProcessor>(ctx);
  *   auto proc1 = std::make_shared<FeatureExtractor>(ctx);
  *   ctx->connect(src, proc0);
- *   ctx->connect(proc0, proc2);
+ *   ctx->connect(proc0, proc1);
+ *   ctx->start();
  *   ctx->schedule(src.get(), someBuffer);   // 启动流水线
  *
  * ============================================================================
@@ -442,16 +446,17 @@ class processor
  * ============================================================================
  * 本上下文强制以下不变式：
  *
- *   • dst 只能有一个 src（入度 ≤ 0）
+ *   - dst 只能有一个 src（入度 ≤ 1）
  *     - 形成树/森林结构，支持 fan-out（一个节点的输出可同时送给多个下游）
  *     - 禁止任意 fan-in（多个上游合并到一个 dst）。如需合并，请在图中插入
  *       一个显式的 merge/join processor 作为唯一上游。
- *   • src 可以拥有任意多个 dst（出度无限制）
- *   • connect() 和 disconnect() 是动态管理处理器图的唯一方式，两者均为线程安全
- *   • disconnect(src, dst) 移除指定有向边；若边不存在则返回 false
- *   • 断开后，若 src 或 dst 不再有任何上游和下游，会被自动从 context 中移除（从 m_nodes 释放强引用，不再被管理）
+ *   - src 可以拥有任意多个 dst（出度无限制）
+ *   - connect() 和 disconnect() 是动态管理处理器图的唯一方式
+ *   - start() 后禁止改图：connect / disconnect 在 is_running() 时返回 false
+ *   - disconnect(src, dst) 移除指定有向边；若边不存在则返回 false
+ *   - 断开后，若 src 或 dst 不再有任何上游和下游，会被自动从 context 中移除（从 m_nodes 释放强引用，不再被管理）
  *
- * 为什么采用"入度≤0"模型而非任意 DAG？
+ * 为什么采用"入度≤1"模型而非任意 DAG？
  *   - 传感器流水线最常见的拓扑是"源 → 多级变换 → 多路输出"
  *   - 入度>0 的合并场景极少，且合并逻辑通常需要显式状态管理，由专用
  *     processor 实现比隐式在 context 里做 fan-in 更清晰、更易测试
@@ -460,26 +465,27 @@ class processor
  * ============================================================================
  *  三、执行模型与串行化保证
  * ============================================================================
- *   • 每个 processor 的 process() 永远在"其专属序列化上下文"中执行
+ *   - 每个 processor 的 process() 永远在"其专属序列化上下文"中执行
  *     （通过 relay::dispatch 把 processor 地址作为 type 键，利用 relay 的
- *      type>-1 亲和性调度实现：同一 processor 同一时刻最多只有一个任务在跑）
- *   • 当一个 processor 的 process() 返回非空 buffer 时，context 会自动把该
+ *      同键任务串行执行特性实现：同一 processor 同一时刻最多只有一个任务在跑）
+ *   - 当一个 processor 的 process() 返回非空 buffer 时，context 会自动把该
  *     buffer 作为输入，调度给其所有直接下游（children）
- *   • 下游调度采用"调度时快照"策略：保证已提交的任务看到的是 enqueue 时刻的拓扑。
+ *   - 下游调度采用"调度时快照"策略：保证已提交的任务看到的是 enqueue 时刻的拓扑。
  *     实现上使用"每处理器版本化缓存"（shared_ptr<vector>），稳态下子任务派发
  *     几乎零开销（无锁 + 无 vector 拷贝，仅廉价的 shared_ptr 拷贝 + map 查找）。
- *   • 整个链路零阻塞：schedule() 只做 enqueue，实际处理在 relay worker 线程
+ *   - 整个链路零阻塞：schedule() 只做 enqueue，实际处理在 relay worker 线程
  *
  * ============================================================================
  *  四、线程安全与生命周期
  * ============================================================================
- *   • connect() 和 disconnect() 均使用独占锁保护图结构修改
- *   • schedule() 快路径（缓存命中）零锁；慢路径（缓存重建）使用独占锁保证原子性。
+ *   - connect() 和 disconnect() 仅在 start 前使用，均使用独占锁保护图结构修改
+ *   - start() 后图结构冻结，schedule 读路径无需担心并发写
+ *   - schedule() 快路径（缓存命中）零锁；慢路径（缓存重建）使用独占锁保证原子性。
  *     允许多个生产者高效并发提交数据。
- *   • processor 持有 context 的弱引用，context 通过内部结构持有 processor
+ *   - processor 持有 context 的弱引用，context 通过内部结构持有 processor
  *     的强引用，配合边上使用 weak_ptr，避免循环引用
- *   • 节点可通过 disconnect 动态移除：当一个节点不再有任何上游和下游时，会被自动从 context 中移除（释放其强引用）
- *   • 只要节点还在图中（通过 connect 加入且未被 disconnect 移除），只要 context 还活着，它就不会被析构
+ *   - 节点可通过 disconnect 动态移除：当一个节点不再有任何上游和下游时，会被自动从 context 中移除（释放其强引用）
+ *   - 只要节点还在图中（通过 connect 加入且未被 disconnect 移除），只要 context 还活着，它就不会被析构
  *
  * ============================================================================
  *  五、核心设计原理与方案选择原因
@@ -516,7 +522,8 @@ class processor
  *    - 这比自己维护 per-processor mutex 更轻量，且复用了 relay 的 lane 亲和性调度。
  *
  * 4. 线程安全与锁策略
- *    - 采用 shared_mutex：connect（写）极少发生（通常是初始化/动态重连阶段）。
+ *    - connect / disconnect 仅在 start 前调用，采用 shared_mutex 独占锁保护。
+ *    - start 后图结构冻结，schedule 读路径无需担心并发写。
  *    - 稳态下 schedule 的下游查找为零锁热路径（版本化缓存命中）。
  *      仅当版本不匹配时才使用 unique_lock 重建缓存。
  *    - 没有追求完全 lock-free map，是因为：
@@ -561,6 +568,7 @@ class context final
      * @brief 在当前上下文中建立处理器之间的有向连接（边）
      *
      * 契约与设计说明：
+     * - context 必须处于未运行状态（!is_running()），否则返回 false
      * - src 和 dst 必须都属于本 context（通过 processor::context() 检查）
      * - dst 只能有一个上游（入度≤1），违反此规则时 connect 返回 false
      * - src 可以拥有多个下游（出度无限制）
@@ -614,6 +622,7 @@ class context final
      * @brief 断开处理器之间的有向连接（边）
      *
      * 契约与设计说明：
+     * - context 必须处于未运行状态（!is_running()），否则返回 false
      * - src 和 dst 必须都属于本 context
      * - 如果指定的边不存在，disconnect 返回 false
      * - 断开后，如果 src 或 dst 不再有任何上游和下游，会被自动从 context 中移除
@@ -684,6 +693,7 @@ class context final
      * @brief 把一个 buffer 提交给指定的 processor 开始处理，并自动驱动下游
      *
      * 设计要点：
+     * - context 必须处于运行状态（is_running()），否则返回 false
      * - 如果 proc 不在本 context 管理的图中，立即返回 false
      * - 提交后，context 会负责在合适的 relay worker 上序列化执行 proc->process()
      * - 当 process() 返回非空 buffer 时，会自动把该 buffer 作为输入，
@@ -695,8 +705,9 @@ class context final
      * - 子任务派发通过版本化缓存机制，避免重复查找和锁竞争。
      *
      * 流程：
-     * 1. shared_lock + m_nodes 查找（验证归属）
-     * 2. 委托给私有 schedule(shared_ptr&)（内部使用版本化缓存实现快速 fan-out）
+     * 1. 检查 is_running() 状态
+     * 2. shared_lock + m_nodes 查找（验证归属）
+     * 3. 委托给私有 schedule(shared_ptr&)（内部使用版本化缓存实现快速 fan-out）
      *
      * @param proc  目标处理器的原始指针（必须是本 context 之前 connect 过的节点）
      * @param buff  要处理的数据缓冲区（共享所有权）
@@ -796,7 +807,7 @@ class context final
 
     std::atomic<bool>                                    m_running{false};
     std::weak_ptr<context>                               m_shared;   ///< 自身的弱引用
-    std::function<void(size_t, std::function<void()>&&)> m_dispatch; /// 分发给调度程序执行
+    std::function<void(size_t, std::function<void()>&&)> m_dispatch; ///< 分发给调度程序执行
 
     // ========== 处理器图存储结构与设计理由 ==========
     // m_graph_mtx：读写锁。connect 极少写，schedule 频繁读 → 允许多 reader 并发。
