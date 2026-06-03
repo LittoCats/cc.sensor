@@ -7,7 +7,7 @@
 ######################################################################
 
 cmake_minimum_required(VERSION 3.25)
-project(sensor_context)
+project(sensor_context VERSION 1.0.0)
 
 if (MSVC)
     add_compile_options("$<$<C_COMPILER_ID:MSVC>:/utf-8>")
@@ -16,6 +16,10 @@ endif ()
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+set(CMAKE_INSTALL_PREFIX "${CMAKE_CURRENT_LIST_DIR}/../__cc__")
+
+include(CMakePackageConfigHelpers)
 
 include_directories(${CMAKE_CURRENT_LIST_DIR}/include)
 add_library(sensor_context INTERFACE include/sensor/context.h)
@@ -44,6 +48,24 @@ install(FILES include/sensor/context.h
 export(EXPORT sensor-targets
     NAMESPACE sensor::
     FILE sensorTargets.cmake
+)
+
+configure_package_config_file(
+    ${CMAKE_CURRENT_LIST_DIR}/cmake/sensor-config.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/sensor-config.cmake
+    INSTALL_DESTINATION lib/cmake/sensor
+)
+
+write_basic_package_version_file(
+    ${CMAKE_CURRENT_BINARY_DIR}/sensor-config-version.cmake
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMajorVersion
+)
+
+install(FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/sensor-config.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/sensor-config-version.cmake
+    DESTINATION lib/cmake/sensor
 )
 
 if (EXISTS "${CMAKE_CURRENT_LIST_DIR}/__test__")
