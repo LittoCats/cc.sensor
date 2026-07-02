@@ -31,8 +31,8 @@
 | 组件 | 职责 |
 |------|------|
 | `buffer` | 传感器时序数据的紧凑内存缓冲区（侵入式单块分配） |
-| `processor` | 数据处理节点的抽象接口，函数式数据流语义 |
-| `context` | 管理 processor 有向图、生命周期与数据调度 |
+| `processable` | 数据处理节点的抽象接口，函数式数据流语义 |
+| `context` | 管理 processable 有向图、生命周期与数据调度 |
 
 ---
 
@@ -108,7 +108,7 @@ size_t len         = buf->length();  // 600 = 3 × 50 × sizeof(float)
 
 ---
 
-## sensor::processor — 数据处理器
+## sensor::processable — 数据处理器
 
 所有数据处理器的抽象基类。子类只需实现 `process()` 方法，专注于单节点逻辑，无需关心调度、线程同步或下游分发。
 
@@ -119,16 +119,16 @@ virtual const std::shared_ptr<const buffer> process(
     const std::shared_ptr<const buffer>& buff) = 0;
 ```
 
-- **`const buffer`**：输入数据在多个 processor / 多线程间共享，要求下游只读。若需变换数据，processor 应创建新 buffer（函数式数据流语义）。
+- **`const buffer`**：输入数据在多个 processable / 多线程间共享，要求下游只读。若需变换数据，processable 应创建新 buffer（函数式数据流语义）。
 - **`const shared_ptr`**：返回的引用句柄本身也不可修改，避免意外 reset/reassign，进一步保证共享数据在多线程环境下的安全性。
 
 ### 示例：自定义处理器
 
 ```cpp
-class filter_proc : public processor
+class filter_proc : public processable
 {
   public:
-    explicit filter_proc(const std::shared_ptr<context>& ctx) : processor(ctx) {}
+    explicit filter_proc(const std::shared_ptr<context>& ctx) : processable(ctx) {}
 
     const std::shared_ptr<const buffer> process(
         const std::shared_ptr<const buffer>& buff) override
@@ -152,21 +152,21 @@ class filter_proc : public processor
 
 ## sensor::context — 流水线运行环境
 
-管理一组 `processor` 实例，形成**入度 ≤ 1、出度任意**的有向处理图。支持 fan-out（广播到多个下游），禁止隐式 fan-in（合并需由专用 merge processor 实现）。
+管理一组 `processable` 实例，形成**入度 ≤ 1、出度任意**的有向处理图。支持 fan-out（广播到多个下游），禁止隐式 fan-in（合并需由专用 merge processable 实现）。
 
 ### 图模型约束
 
 | 约束 | 说明 |
 |------|------|
-| 入度 ≤ 1 | 每个 processor 最多一个上游 |
-| 出度任意 | 每个 processor 可有任意多个下游 |
+| 入度 ≤ 1 | 每个 processable 最多一个上游 |
+| 出度任意 | 每个 processable 可有任意多个下游 |
 | start 后冻结 | `start()` 后 `connect` / `disconnect` 返回 `false`，图结构不再变更 |
 | 孤立节点移除 | `disconnect` 后无上下游的节点自动从 context 中移除 |
 
 ### 调度语义
 
-- `schedule(proc, buff)` 将数据提交给指定 processor，自动驱动下游链式执行
-- 同一 processor 的所有 `process()` 调用保证**串行执行**（通过 relay 同键亲和调度）
+- `schedule(proc, buff)` 将数据提交给指定 processable，自动驱动下游链式执行
+- 同一 processable 的所有 `process()` 调用保证**串行执行**（通过 relay 同键亲和调度）
 - 采用**调度时快照**策略：已提交任务看到的是提交时刻的拓扑，不受后续改图影响
 - 稳态下子任务派发几乎**零锁开销**（版本化 children 缓存）
 
@@ -207,6 +207,39 @@ ctx->schedule(src.get(), buf);
 ```bash
 cmake -B build -G "Visual Studio 17 2022"
 cmake --build build --config Release
+```
+
+## 安装
+
+本库为头文件-only（header-only）库，安装后会将头文件与 CMake 配置导出到指定目录。
+
+```bash
+# 默认安装到 ../__cc__（可通过 CMAKE_INSTALL_PREFIX 修改）
+cmake --install build --config Release
+
+# 或指定自定义安装路径
+cmake --install build --config Release --prefix /path/to/install
+```
+
+安装内容：
+
+| 路径 | 说明 |
+|------|------|
+| `<prefix>/include/sensor/context.h` | 唯一公共头文件 |
+| `<prefix>/lib/cmake/sensor/sensor-targets.cmake` | 导出 target 定义 |
+| `<prefix>/lib/cmake/sensor/sensor-config.cmake` | `find_package(sensor)` 入口 |
+| `<prefix>/lib/cmake/sensor/sensor-config-version.cmake` | 版本兼容性检查 |
+
+### 在下游项目中使用
+
+```cmake
+find_package(sensor REQUIRED)
+
+target_link_libraries(your_target PRIVATE sensor::context)
+```
+
+```cpp
+#include "sensor/context.h"
 ```
 
 ## 运行测试

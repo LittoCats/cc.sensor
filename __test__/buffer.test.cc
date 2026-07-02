@@ -1,4 +1,4 @@
-#include "sensor/context.h"
+#include <sensor/buffer.h>
 #include "doctest.h"
 #include <cmath>
 #include <numbers>
@@ -134,33 +134,33 @@ TEST_CASE("buffer::make() explicit type parameters")
 }
 
 // ============================================================================
-// length() 数据区有效字节长度
+// bytes().size() 数据区有效字节长度
 // ============================================================================
-TEST_CASE("buffer::length()")
+TEST_CASE("buffer::bytes().size()")
 {
     SUBCASE("float 3ch x 50 frames")
     {
         auto buf = buffer::make<float>(1000.0, 3, 0, 50);
         // 3 * 50 * sizeof(float) = 600
-        CHECK(buf->length() == 3 * 50 * sizeof(float));
+        CHECK(buf->bytes().size() == 3 * 50 * sizeof(float));
     }
 
     SUBCASE("int8_t 1ch x 1 frame")
     {
         auto buf = buffer::make<int8_t>(1.0, 1, 0, 1);
-        CHECK(buf->length() == 1);
+        CHECK(buf->bytes().size() == 1);
     }
 
     SUBCASE("double 4ch x 25 frames")
     {
         auto buf = buffer::make<double>(100.0, 4, 0, 25);
-        CHECK(buf->length() == 4 * 25 * sizeof(double));
+        CHECK(buf->bytes().size() == 4 * 25 * sizeof(double));
     }
 
     SUBCASE("single channel, single count")
     {
         auto buf = buffer::make<uint8_t>(10.0, 1, 0, 1);
-        CHECK(buf->length() == sizeof(uint8_t));
+        CHECK(buf->bytes().size() == sizeof(uint8_t));
     }
 }
 
@@ -169,22 +169,22 @@ TEST_CASE("buffer::length()")
 // ============================================================================
 TEST_CASE("buffer::bytes()")
 {
-    SUBCASE("bytes pointer is not null")
+    SUBCASE("bytes data pointer is not null")
     {
         auto buf = buffer::make<float>(1000.0, 2, 0, 10);
-        CHECK(buf->bytes() != nullptr);
+        CHECK(buf->bytes().data() != nullptr);
     }
 
     SUBCASE("mutable and const bytes access")
     {
         auto buf = buffer::make<int32_t>(100.0, 1, 0, 5);
         // 非 const 版本
-        uint8_t* mutable_bytes = buf->bytes();
+        uint8_t* mutable_bytes = buf->bytes().data();
         CHECK(mutable_bytes != nullptr);
 
         // const 版本
         const auto& cbuf = *buf;
-        const uint8_t* const_bytes = cbuf.bytes();
+        const uint8_t* const_bytes = cbuf.bytes().data();
         CHECK(const_bytes != nullptr);
 
         // 两者地址相同
@@ -194,16 +194,18 @@ TEST_CASE("buffer::bytes()")
     SUBCASE("bytes offset from buffer object")
     {
         auto buf = buffer::make<float>(1000.0, 1, 0, 10);
-        // bytes() 应指向 buffer 对象内存之后
-        auto* obj_addr = reinterpret_cast<uint8_t*>(buf.get());
-        CHECK(buf->bytes() == obj_addr + sizeof(buffer));
+        // bytes() 指向 buffer 对象之后按 cache line 对齐的位置
+        auto* obj_addr  = reinterpret_cast<uint8_t*>(buf.get());
+        auto* data_addr = buf->bytes().data();
+        CHECK(data_addr >= obj_addr + sizeof(buffer));
+        CHECK(reinterpret_cast<uintptr_t>(data_addr) % std::hardware_constructive_interference_size == 0);
     }
 }
 
 // ============================================================================
-// span<T>() 可写视图 — 写入与读取
+// view<T>() 可写视图 — 写入与读取
 // ============================================================================
-TEST_CASE("buffer::span<T>() mutable")
+TEST_CASE("buffer::view<T>() mutable")
 {
     SUBCASE("write and read back float data")
     {
@@ -211,7 +213,7 @@ TEST_CASE("buffer::span<T>() mutable")
         constexpr size_t count    = 4;
         auto buf = buffer::make<float>(1000.0, channels, 0, count);
 
-        auto view = buf->span<float>();
+        auto view = buf->view<float>();
         CHECK(view.size() == channels * count);
 
         // 写入数据
@@ -230,7 +232,7 @@ TEST_CASE("buffer::span<T>() mutable")
     SUBCASE("write and read back int16_t data")
     {
         auto buf = buffer::make<int16_t>(100.0, 2, 10, 8);
-        auto view = buf->span<int16_t>();
+        auto view = buf->view<int16_t>();
 
         for (size_t i = 0; i < view.size(); ++i)
         {
@@ -246,7 +248,7 @@ TEST_CASE("buffer::span<T>() mutable")
     SUBCASE("single element buffer")
     {
         auto buf = buffer::make<double>(1.0, 1, 0, 1);
-        auto view = buf->span<double>();
+        auto view = buf->view<double>();
         CHECK(view.size() == 1);
         view[0] = 3.14159;
         CHECK(view[0] == doctest::Approx(3.14159));
@@ -254,14 +256,14 @@ TEST_CASE("buffer::span<T>() mutable")
 }
 
 // ============================================================================
-// span<const T>() 只读视图
+// view<T>() const 只读视图
 // ============================================================================
-TEST_CASE("buffer::span<T>() const")
+TEST_CASE("buffer::view<T>() const")
 {
     auto buf = buffer::make<float>(1000.0, 2, 0, 5);
 
     // 先通过可写视图写入数据
-    auto mut_view = buf->span<float>();
+    auto mut_view = buf->view<float>();
     for (size_t i = 0; i < mut_view.size(); ++i)
     {
         mut_view[i] = static_cast<float>(i);
@@ -269,7 +271,7 @@ TEST_CASE("buffer::span<T>() const")
 
     // 通过 const 引用获取只读视图
     const auto& cbuf = *buf;
-    auto const_view  = cbuf.span<float>();
+    auto const_view  = cbuf.view<float>();
     CHECK(const_view.size() == 10);
 
     for (size_t i = 0; i < const_view.size(); ++i)
@@ -281,19 +283,19 @@ TEST_CASE("buffer::span<T>() const")
 // ============================================================================
 // 数据布局验证 — 通道优先 (channel-priority / row-major)
 // ============================================================================
-TEST_CASE("buffer data layout - channel priority")
+TEST_CASE("buffer data layout - frame major (channel-interleaved)")
 {
     constexpr size_t channels = 3;
     constexpr size_t count    = 4;
     auto buf = buffer::make<int32_t>(1000.0, channels, 0, count);
-    auto view = buf->span<int32_t>();
+    auto view = buf->view<int32_t>();
 
     // 按通道优先写入: [Ch0_F0, Ch0_F1, Ch0_F2, Ch0_F3, Ch1_F0, ...]
     for (size_t ch = 0; ch < channels; ++ch)
     {
         for (size_t f = 0; f < count; ++f)
         {
-            view[ch * count + f] = static_cast<int32_t>(ch * 1000 + f);
+            view[f * channels + ch] = static_cast<int32_t>(ch * 1000 + f);
         }
     }
 
@@ -302,12 +304,12 @@ TEST_CASE("buffer data layout - channel priority")
     {
         for (size_t f = 0; f < count; ++f)
         {
-            CHECK(view[ch * count + f] == static_cast<int32_t>(ch * 1000 + f));
+            CHECK(view[f * channels + ch] == static_cast<int32_t>(ch * 1000 + f));
         }
     }
 
     // 通过 bytes() 验证原始内存布局一致
-    const int32_t* raw = reinterpret_cast<const int32_t*>(buf->bytes());
+    const int32_t* raw = reinterpret_cast<const int32_t*>(buf->bytes().data());
     for (size_t i = 0; i < channels * count; ++i)
     {
         CHECK(raw[i] == view[i]);
@@ -315,25 +317,85 @@ TEST_CASE("buffer data layout - channel priority")
 }
 
 // ============================================================================
-// bytes() / length() 与 span() 数据一致性
+// bytes() / view<T>() 数据一致性
 // ============================================================================
-TEST_CASE("bytes/length consistency with span")
+TEST_CASE("bytes/view consistency")
 {
     auto buf = buffer::make<uint8_t>(10.0, 5, 0, 10);
-    auto view = buf->span<uint8_t>();
+    auto view = buf->view<uint8_t>();
 
-    // 通过 span 写入
+    // 通过 view 写入
     for (size_t i = 0; i < view.size(); ++i)
     {
         view[i] = static_cast<uint8_t>(i & 0xFF);
     }
 
     // 通过 bytes() 逐字节验证
-    const uint8_t* raw = buf->bytes();
-    CHECK(buf->length() == 5 * 10 * sizeof(uint8_t));
-    for (size_t i = 0; i < buf->length(); ++i)
+    const uint8_t* raw = buf->bytes().data();
+    CHECK(buf->bytes().size() == 5 * 10 * sizeof(uint8_t));
+    for (size_t i = 0; i < buf->bytes().size(); ++i)
     {
         CHECK(raw[i] == static_cast<uint8_t>(i & 0xFF));
+    }
+}
+
+// ============================================================================
+// extra 额外数据区
+// ============================================================================
+TEST_CASE("buffer::make() with extra data")
+{
+    SUBCASE("typed extra is copied")
+    {
+        int extra_data[] = {0x01020304, 0x05060708, 0x090A0B0C};
+        auto buf         = buffer::make<float>(1000.0, 2, 0, 4, std::span<int>{extra_data});
+
+        auto ex = buf->extra();
+        CHECK(ex.size() == sizeof(extra_data));
+
+        const int* copied = reinterpret_cast<const int*>(ex.data());
+        for (size_t i = 0; i < std::size(extra_data); ++i)
+        {
+            CHECK(copied[i] == extra_data[i]);
+        }
+    }
+
+    SUBCASE("const buffer can read extra")
+    {
+        uint8_t extra[] = {0xAA, 0xBB, 0xCC};
+        auto buf        = buffer::make<int32_t>(100.0, 1, 0, 2, std::span<uint8_t>{extra});
+
+        const auto& cbuf = *buf;
+        auto cex         = cbuf.extra();
+        CHECK(cex.size() == 3);
+        CHECK(cex[0] == 0xAA);
+        CHECK(cex[1] == 0xBB);
+        CHECK(cex[2] == 0xCC);
+    }
+
+    SUBCASE("empty extra by default")
+    {
+        auto buf = buffer::make<double>(500.0, 1, 0, 10);
+        CHECK(buf->extra().size() == 0);
+    }
+
+    SUBCASE("extra does not overlap data area")
+    {
+        uint8_t extra[] = {1, 2, 3, 4};
+        auto buf        = buffer::make<uint8_t>(1.0, 2, 0, 4, std::span<uint8_t>{extra});
+
+        // 写入数据区
+        auto view = buf->view<uint8_t>();
+        for (size_t i = 0; i < view.size(); ++i)
+        {
+            view[i] = static_cast<uint8_t>(i);
+        }
+
+        // extra 内容应保持不变
+        auto ex = buf->extra();
+        for (size_t i = 0; i < ex.size(); ++i)
+        {
+            CHECK(ex[i] == extra[i]);
+        }
     }
 }
 
@@ -379,7 +441,7 @@ TEST_CASE("roundtrip for various arithmetic types")
     SUBCASE("uint8_t")
     {
         auto buf = buffer::make<uint8_t>(1.0, 2, 0, 3);
-        auto v   = buf->span<uint8_t>();
+        auto v   = buf->view<uint8_t>();
         v[0] = 0;
         v[1] = 127;
         v[2] = 255;
@@ -397,7 +459,7 @@ TEST_CASE("roundtrip for various arithmetic types")
     SUBCASE("int8_t")
     {
         auto buf = buffer::make<int8_t>(1.0, 1, 0, 4);
-        auto v   = buf->span<int8_t>();
+        auto v   = buf->view<int8_t>();
         v[0] = -128;
         v[1] = -1;
         v[2] = 0;
@@ -411,7 +473,7 @@ TEST_CASE("roundtrip for various arithmetic types")
     SUBCASE("uint16_t")
     {
         auto buf = buffer::make<uint16_t>(1.0, 1, 0, 3);
-        auto v   = buf->span<uint16_t>();
+        auto v   = buf->view<uint16_t>();
         v[0] = 0;
         v[1] = 65535;
         v[2] = 12345;
@@ -423,7 +485,7 @@ TEST_CASE("roundtrip for various arithmetic types")
     SUBCASE("int32_t")
     {
         auto buf = buffer::make<int32_t>(1.0, 1, 0, 3);
-        auto v   = buf->span<int32_t>();
+        auto v   = buf->view<int32_t>();
         v[0] = -2147483648;
         v[1] = 0;
         v[2] = 2147483647;
@@ -435,7 +497,7 @@ TEST_CASE("roundtrip for various arithmetic types")
     SUBCASE("uint64_t")
     {
         auto buf = buffer::make<uint64_t>(1.0, 1, 0, 2);
-        auto v   = buf->span<uint64_t>();
+        auto v   = buf->view<uint64_t>();
         v[0] = 0;
         v[1] = UINT64_MAX;
         CHECK(v[0] == 0);
@@ -445,7 +507,7 @@ TEST_CASE("roundtrip for various arithmetic types")
     SUBCASE("int64_t")
     {
         auto buf = buffer::make<int64_t>(1.0, 1, 0, 2);
-        auto v   = buf->span<int64_t>();
+        auto v   = buf->view<int64_t>();
         v[0] = INT64_MIN;
         v[1] = INT64_MAX;
         CHECK(v[0] == INT64_MIN);
@@ -455,7 +517,7 @@ TEST_CASE("roundtrip for various arithmetic types")
     SUBCASE("double")
     {
         auto buf = buffer::make<double>(1.0, 1, 0, 3);
-        auto v   = buf->span<double>();
+        auto v   = buf->view<double>();
         v[0] = 3.141592653589793;
         v[1] = -2.718281828459045;
         v[2] = 0.0;
@@ -475,8 +537,8 @@ TEST_CASE("edge cases")
         auto buf = buffer::make<float>(100.0, 1, 0, 1);
         CHECK(buf->channels() == 1);
         CHECK(buf->count() == 1);
-        CHECK(buf->length() == sizeof(float));
-        auto v = buf->span<float>();
+        CHECK(buf->bytes().size() == sizeof(float));
+        auto v = buf->view<float>();
         CHECK(v.size() == 1);
         v[0] = 42.0f;
         CHECK(v[0] == doctest::Approx(42.0f));
@@ -510,9 +572,9 @@ TEST_CASE("buffer independence - no context needed")
     CHECK(buf->sample_rate() == doctest::Approx(44100.0));
     CHECK(buf->channels() == 2);
     CHECK(buf->count() == 1024);
-    CHECK(buf->length() == 2 * 1024 * sizeof(float));
+    CHECK(buf->bytes().size() == 2 * 1024 * sizeof(float));
 
-    auto view = buf->span<float>();
+    auto view = buf->view<float>();
     CHECK(view.size() == 2048);
 
     // 写入正弦波数据模拟
