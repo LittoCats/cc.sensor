@@ -400,6 +400,100 @@ TEST_CASE("buffer::make() with extra data")
 }
 
 // ============================================================================
+// frame 单帧视图
+// ============================================================================
+TEST_CASE("buffer::frame")
+{
+    SUBCASE("operator[] returns correct frame data")
+    {
+        constexpr size_t channels = 3;
+        constexpr size_t count    = 4;
+        auto buf = buffer::make<float>(1000.0, channels, 0, count);
+        auto view = buf->view<float>();
+
+        // 按帧写入: [F0_C0, F0_C1, F0_C2, F1_C0, ...]
+        for (size_t f = 0; f < count; ++f)
+        {
+            for (size_t ch = 0; ch < channels; ++ch)
+            {
+                view[f * channels + ch] = static_cast<float>(f * 100 + ch);
+            }
+        }
+
+        // 通过 frame 读取每一帧
+        for (size_t f = 0; f < count; ++f)
+        {
+            auto frame = (*buf)[f];
+            auto fview = frame.view<float>();
+            CHECK(fview.size() == channels);
+            for (size_t ch = 0; ch < channels; ++ch)
+            {
+                CHECK(fview[ch] == doctest::Approx(static_cast<float>(f * 100 + ch)));
+            }
+        }
+    }
+
+    SUBCASE("frame view references buffer data")
+    {
+        auto buf = buffer::make<int32_t>(100.0, 2, 0, 3);
+        auto view = buf->view<int32_t>();
+        view[0] = 10;
+        view[1] = 20;
+
+        auto frame = (*buf)[0];
+        auto fview = frame.view<int32_t>();
+        CHECK(fview[0] == 10);
+        CHECK(fview[1] == 20);
+
+        // 通过 frame 修改应反映到 buffer
+        fview[0] = 99;
+        CHECK(view[0] == 99);
+    }
+
+    SUBCASE("const buffer returns read-only frame")
+    {
+        auto buf = buffer::make<float>(1000.0, 2, 0, 3);
+        buf->view<float>()[0] = 1.5f;
+        buf->view<float>()[1] = 2.5f;
+
+        const auto& cbuf = *buf;
+        auto cframe      = cbuf[0];
+        auto cfview      = cframe.view<float>();
+        CHECK(cfview[0] == doctest::Approx(1.5f));
+        CHECK(cfview[1] == doctest::Approx(2.5f));
+    }
+
+    SUBCASE("frame metadata")
+    {
+        auto buf = buffer::make<double>(100.0, 4, 0, 10);
+        auto frame = (*buf)[0];
+
+        CHECK(frame.item_type() == buffer::type<double>());
+        CHECK(frame.item_size() == sizeof(double));
+        CHECK(frame.size() == 4);
+        CHECK(frame.bytes() == 4 * sizeof(double));
+    }
+
+    SUBCASE("frame::make creates owning frame")
+    {
+        auto frame = buffer::frame::make<float>(3);
+        CHECK(frame.get() != nullptr);
+        CHECK(frame->item_type() == buffer::type<float>());
+        CHECK(frame->item_size() == sizeof(float));
+        CHECK(frame->size() == 3);
+
+        auto view = frame->view<float>();
+        view[0] = 1.0f;
+        view[1] = 2.0f;
+        view[2] = 3.0f;
+
+        CHECK(view[0] == doctest::Approx(1.0f));
+        CHECK(view[1] == doctest::Approx(2.0f));
+        CHECK(view[2] == doctest::Approx(3.0f));
+    }
+}
+
+// ============================================================================
 // shared_ptr 生命周期管理
 // ============================================================================
 TEST_CASE("buffer shared_ptr lifetime")

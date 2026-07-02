@@ -238,6 +238,106 @@ class sensor::buffer
 
     size_t size() const noexcept { return m_size; }
 
+    /**
+     * @class frame
+     * @brief 缓冲区中单个帧的视图
+     *
+     * frame 表示 buffer 中某一帧的所有通道数据，也可以独立引用外部数据。
+     * 它本身不拥有数据（除非通过 make() 创建），只是对一段连续字节的类型化视图。
+     */
+    class frame
+    {
+      public:
+        /**
+         * @brief 构造一个引用外部数据的 frame
+         *
+         * @param type 编译期类型标识
+         * @param data 数据区首地址
+         * @param size 数据区字节大小
+         */
+        frame(size_t type, uint8_t* data, size_t size) noexcept
+            : m_type(type), m_data(data), m_size(size)
+        {
+        }
+
+        frame(const frame&)            = default;
+        frame& operator=(const frame&) = default;
+
+        /**
+         * @brief 获取 frame 的可写类型安全视图
+         *
+         * @tparam T 期望的元素类型
+         * @return std::span<T> 包含 channels 个元素的视图
+         */
+        template <class T>
+            requires std::is_arithmetic_v<T>
+        std::span<T> view() noexcept
+        {
+            assert(m_type == buffer::type<T>() && "frame::view<T>(): type mismatch");
+            return {reinterpret_cast<T*>(m_data), m_size / sizeof(T)};
+        }
+
+        /**
+         * @brief 获取 frame 的只读类型安全视图
+         *
+         * @tparam T 期望的元素类型
+         * @return std::span<const T> 包含 channels 个元素的视图
+         */
+        template <class T>
+            requires std::is_arithmetic_v<T>
+        std::span<const T> view() const noexcept
+        {
+            assert(m_type == buffer::type<T>() && "frame::view<T>(): type mismatch");
+            return {reinterpret_cast<const T*>(m_data), m_size / sizeof(T)};
+        }
+
+        /** @brief 获取元素数量（channels） */
+        size_t size() const noexcept { return m_size / item_size(); }
+        /** @brief 获取数据区字节大小 */
+        size_t bytes() const noexcept { return m_size; }
+        /** @brief 获取元素字节大小 */
+        size_t item_size() const noexcept { return m_type & 0x1f; }
+        /** @brief 获取类型标识 */
+        size_t item_type() const noexcept { return m_type; }
+
+        static std::shared_ptr<frame> make(size_t item_type, size_t channels);
+
+        template <class T>
+            requires std::is_arithmetic_v<T>
+        static std::shared_ptr<frame> make(size_t channels);
+
+      private:
+        size_t   m_type; ///< 编译期类型标识
+        uint8_t* m_data; ///< 数据区首地址
+        size_t   m_size; ///< 数据区字节大小
+    };
+
+    /**
+     * @brief 获取指定帧的可写视图
+     *
+     * @param index 帧序号，必须小于 count()
+     * @return frame 引用 buffer 数据的 frame
+     */
+    frame operator[](size_t index) noexcept
+    {
+        assert(index < m_count && "buffer::operator[]: index out of range");
+        auto offset = index * m_channels * item_size();
+        return {m_type, bytes().data() + offset, m_channels * item_size()};
+    }
+
+    /**
+     * @brief 获取指定帧的只读视图
+     *
+     * @param index 帧序号，必须小于 count()
+     * @return const frame 引用 buffer 数据的只读 frame
+     */
+    const frame operator[](size_t index) const noexcept
+    {
+        assert(index < m_count && "buffer::operator[]: index out of range");
+        auto offset = index * m_channels * item_size();
+        return {m_type, const_cast<uint8_t*>(bytes().data()) + offset, m_channels * item_size()};
+    }
+
   private:
     /**
      * @name 元数据字段
@@ -409,5 +509,43 @@ inline std::shared_ptr<sensor::buffer> sensor::buffer::make(double sample_rate, 
 {
     return make(type<T>(), sample_rate, channels, stamp, count,
                 {reinterpret_cast<uint8_t*>(extra.data()), extra.size() * sizeof(E)});
+}
+
+/**
+ * @brief 创建独立 owning frame 的工厂方法（显式类型参数版本）
+ *
+ * frame 对象与数据区在同一 uint8_t[] 内存块中分配，通过 shared_ptr 管理生命周期。
+ *
+ * @param item_type 编译期类型标识
+ * @param channels  通道数
+ * @return std::shared_ptr<frame> 管理 frame 生命周期的共享指针
+ */
+inline std::shared_ptr<sensor::buffer::frame> sensor::buffer::frame::make(size_t item_type, size_t channels)
+{
+    auto item_size = item_type & 0x1f;
+    assert(channels <= 16384 && item_size <= 16 && "frame::make: channels <= 16384, item_size <= 16 required");
+
+    auto data_bytes = channels * item_size;
+    auto bytes      = sizeof(frame) + data_bytes;
+    auto memo       = new uint8_t[bytes]();
+
+    auto data_ptr = memo + sizeof(frame);
+    auto f        = new (memo) frame(item_type, data_ptr, data_bytes);
+
+    return {f, [memo](frame*) { delete[] memo; }};
+}
+
+/**
+ * @brief 创建独立 owning frame 的工厂方法（类型自动推导版本）
+ *
+ * @tparam T 数据元素类型
+ * @param channels 通道数
+ * @return std::shared_ptr<frame> 管理 frame 生命周期的共享指针
+ */
+template <class T>
+    requires std::is_arithmetic_v<T>
+inline std::shared_ptr<sensor::buffer::frame> sensor::buffer::frame::make(size_t channels)
+{
+    return make(buffer::type<T>(), channels);
 }
 #endif /* end of include guard SENSOR_BUFFER_H */
