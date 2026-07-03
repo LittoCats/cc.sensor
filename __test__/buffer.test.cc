@@ -470,26 +470,62 @@ TEST_CASE("buffer::frame")
 
         CHECK(frame.item_type() == buffer::type<double>());
         CHECK(frame.item_size() == sizeof(double));
+        CHECK(frame.rows() == 1);
+        CHECK(frame.cols() == 4);
         CHECK(frame.size() == 4);
         CHECK(frame.bytes() == 4 * sizeof(double));
     }
 
+    SUBCASE("multi-frame operator[]")
+    {
+        constexpr size_t channels = 3;
+        constexpr size_t count    = 5;
+        auto buf = buffer::make<int32_t>(100.0, channels, 0, count);
+        auto view = buf->view<int32_t>();
+
+        // 写入 [F0_C0, F0_C1, F0_C2, F1_C0, ...]
+        for (size_t i = 0; i < view.size(); ++i)
+        {
+            view[i] = static_cast<int32_t>(i);
+        }
+
+        // 取从第 1 帧开始的 2 帧
+        auto frame = (*buf)[1, 2];
+        auto fview = frame.view<int32_t>();
+
+        CHECK(frame.rows() == 2);
+        CHECK(frame.cols() == channels);
+        CHECK(fview.size() == 2 * channels);
+
+        // 第 1 帧起始偏移为 1 * channels = 3
+        CHECK(fview[0] == 3);
+        CHECK(fview[1] == 4);
+        CHECK(fview[2] == 5);
+        CHECK(fview[3] == 6);
+        CHECK(fview[4] == 7);
+        CHECK(fview[5] == 8);
+    }
+
     SUBCASE("frame::make creates owning frame")
     {
-        auto frame = buffer::frame::make<float>(3);
+        auto frame = buffer::frame::make<float>(2, 3);
         CHECK(frame.get() != nullptr);
         CHECK(frame->item_type() == buffer::type<float>());
         CHECK(frame->item_size() == sizeof(float));
-        CHECK(frame->size() == 3);
+        CHECK(frame->rows() == 2);
+        CHECK(frame->cols() == 3);
+        CHECK(frame->size() == 6);
 
         auto view = frame->view<float>();
-        view[0] = 1.0f;
-        view[1] = 2.0f;
-        view[2] = 3.0f;
+        for (size_t i = 0; i < view.size(); ++i)
+        {
+            view[i] = static_cast<float>(i) * 1.5f;
+        }
 
-        CHECK(view[0] == doctest::Approx(1.0f));
-        CHECK(view[1] == doctest::Approx(2.0f));
-        CHECK(view[2] == doctest::Approx(3.0f));
+        for (size_t i = 0; i < view.size(); ++i)
+        {
+            CHECK(view[i] == doctest::Approx(static_cast<float>(i) * 1.5f));
+        }
     }
 }
 
