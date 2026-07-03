@@ -23,7 +23,12 @@ set(CMAKE_INSTALL_PREFIX "${CMAKE_CURRENT_LIST_DIR}/../__cc__")
 include(CMakePackageConfigHelpers)
 
 include_directories(${CMAKE_CURRENT_LIST_DIR}/include)
-add_library(sensor_context INTERFACE include/sensor/context.h include/sensor/buffer.h include/sensor/processor.h)
+add_library(sensor_context INTERFACE
+    include/sensor/context.h
+    include/sensor/processor.h
+    include/sensor/buffer.h
+    include/sensor/buffer+scalar.h
+)
 add_library(sensor::context ALIAS sensor_context)
 set_target_properties(sensor_context PROPERTIES EXPORT_NAME "context")
 
@@ -42,7 +47,11 @@ install(EXPORT sensor-targets
     DESTINATION lib/cmake/sensor
 )
 
-install(FILES include/sensor/context.h include/sensor/buffer.h include/sensor/processor.h
+install(FILES
+    include/sensor/context.h
+    include/sensor/processor.h
+    include/sensor/buffer.h
+    include/sensor/buffer+scalar.h
     DESTINATION include/sensor
 )
 
@@ -73,6 +82,8 @@ if (EXISTS "${CMAKE_CURRENT_LIST_DIR}/__test__")
     add_executable(test
         "__test__/__main__.cc"
         "__test__/buffer.test.cc"
+        "__test__/buffer+scalar.test.cc"
+        "__test__/context.test.cc"
     )
     target_link_libraries(test PRIVATE sensor::context)
 endif ()

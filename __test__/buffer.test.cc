@@ -423,7 +423,7 @@ TEST_CASE("buffer::frame")
         // 通过 frame 读取每一帧
         for (size_t f = 0; f < count; ++f)
         {
-            auto frame = (*buf)[f];
+            const auto& frame = (*buf)[f];
             auto fview = frame.view<float>();
             CHECK(fview.size() == channels);
             for (size_t ch = 0; ch < channels; ++ch)
@@ -440,14 +440,10 @@ TEST_CASE("buffer::frame")
         view[0] = 10;
         view[1] = 20;
 
-        auto frame = (*buf)[0];
+        const auto& frame = (*buf)[0];
         auto fview = frame.view<int32_t>();
         CHECK(fview[0] == 10);
         CHECK(fview[1] == 20);
-
-        // 通过 frame 修改应反映到 buffer
-        fview[0] = 99;
-        CHECK(view[0] == 99);
     }
 
     SUBCASE("const buffer returns read-only frame")
@@ -457,8 +453,8 @@ TEST_CASE("buffer::frame")
         buf->view<float>()[1] = 2.5f;
 
         const auto& cbuf = *buf;
-        auto cframe      = cbuf[0];
-        auto cfview      = cframe.view<float>();
+        const auto& cframe = cbuf[0];
+        auto cfview = cframe.view<float>();
         CHECK(cfview[0] == doctest::Approx(1.5f));
         CHECK(cfview[1] == doctest::Approx(2.5f));
     }
@@ -466,14 +462,14 @@ TEST_CASE("buffer::frame")
     SUBCASE("frame metadata")
     {
         auto buf = buffer::make<double>(100.0, 4, 0, 10);
-        auto frame = (*buf)[0];
+        const auto& frame = (*buf)[0];
 
         CHECK(frame.item_type() == buffer::type<double>());
         CHECK(frame.item_size() == sizeof(double));
         CHECK(frame.rows() == 1);
         CHECK(frame.cols() == 4);
         CHECK(frame.size() == 4);
-        CHECK(frame.bytes() == 4 * sizeof(double));
+        CHECK(frame.bytes().size() == 4 * sizeof(double));
     }
 
     SUBCASE("multi-frame operator[]")
@@ -490,7 +486,7 @@ TEST_CASE("buffer::frame")
         }
 
         // 取从第 1 帧开始的 2 帧
-        auto frame = (*buf)[1, 2];
+        const auto& frame = (*buf)[1, 2];
         auto fview = frame.view<int32_t>();
 
         CHECK(frame.rows() == 2);
@@ -509,14 +505,14 @@ TEST_CASE("buffer::frame")
     SUBCASE("frame::make creates owning frame")
     {
         auto frame = buffer::frame::make<float>(2, 3);
-        CHECK(frame.get() != nullptr);
-        CHECK(frame->item_type() == buffer::type<float>());
-        CHECK(frame->item_size() == sizeof(float));
-        CHECK(frame->rows() == 2);
-        CHECK(frame->cols() == 3);
-        CHECK(frame->size() == 6);
+        CHECK(frame.owning());
+        CHECK(frame.item_type() == buffer::type<float>());
+        CHECK(frame.item_size() == sizeof(float));
+        CHECK(frame.rows() == 2);
+        CHECK(frame.cols() == 3);
+        CHECK(frame.size() == 6);
 
-        auto view = frame->view<float>();
+        auto view = frame.view<float>();
         for (size_t i = 0; i < view.size(); ++i)
         {
             view[i] = static_cast<float>(i) * 1.5f;

@@ -244,16 +244,21 @@ class sensor::buffer
      *
      * frame 表示一段连续的 rows × cols 数据，其中 cols 为每帧的通道数，rows 为帧数。
      * 它可以引用 buffer 数据的一部分（无所有权），也可以通过 make() 拥有自己的数据区。
+     * frame 为 move-only 类型，禁止复制，允许移动。
+     *
+     * 所有权约定：
+     * - m_size > 0：frame 拥有 m_data 指向的内存，析构时 delete[]
+     * - m_size == 0：frame 引用外部数据，不拥有所有权
      */
     class frame
     {
       public:
         /**
-         * @brief 构造一个引用外部数据的 frame
+         * @brief 构造一个 frame
          *
          * @param type 编译期类型标识
          * @param data 数据区首地址
-         * @param size 数据区字节大小（rows * cols * item_size）
+         * @param size 数据区字节大小；为 0 时表示 frame 不拥有 data 指向的内存
          * @param rows 帧数
          * @param cols 每帧通道数
          */
@@ -262,8 +267,35 @@ class sensor::buffer
         {
         }
 
-        frame(const frame&)            = default;
-        frame& operator=(const frame&) = default;
+        ~frame() noexcept
+        {
+            if (m_size > 0) delete[] m_data;
+        }
+
+        frame(const frame&)            = delete;
+        frame& operator=(const frame&) = delete;
+
+        frame(frame&& other) noexcept
+            : m_type(other.m_type), m_data(other.m_data), m_size(other.m_size), m_rows(other.m_rows),
+              m_cols(other.m_cols)
+        {
+            other.m_size = 0;
+        }
+
+        frame& operator=(frame&& other) noexcept
+        {
+            if (this != &other)
+            {
+                if (m_size > 0) delete[] m_data;
+                m_type = other.m_type;
+                m_data = other.m_data;
+                m_size = other.m_size;
+                m_rows = other.m_rows;
+                m_cols = other.m_cols;
+                other.m_size = 0;
+            }
+            return *this;
+        }
 
         /**
          * @brief 获取 frame 的可写类型安全视图
@@ -276,7 +308,7 @@ class sensor::buffer
         std::span<T> view() noexcept
         {
             assert(m_type == buffer::type<T>() && "frame::view<T>(): type mismatch");
-            return {reinterpret_cast<T*>(m_data), m_rows * m_cols};
+            return {reinterpret_cast<T*>(bytes().data()), m_rows * m_cols};
         }
 
         /**
@@ -290,7 +322,7 @@ class sensor::buffer
         std::span<const T> view() const noexcept
         {
             assert(m_type == buffer::type<T>() && "frame::view<T>(): type mismatch");
-            return {reinterpret_cast<const T*>(m_data), m_rows * m_cols};
+            return {reinterpret_cast<const T*>(bytes().data()), m_rows * m_cols};
         }
 
         /** @brief 获取总元素数量（rows * cols） */
@@ -299,44 +331,62 @@ class sensor::buffer
         size_t rows() const noexcept { return m_rows; }
         /** @brief 获取每帧通道数 */
         size_t cols() const noexcept { return m_cols; }
-        /** @brief 获取数据区字节大小 */
-        size_t bytes() const noexcept { return m_size; }
+        /**
+         * @brief 获取数据区的字节视图
+         *
+         * 视图长度由 rows * cols * item_size() 计算得到。
+         *
+         * @return std::span<uint8_t> 数据区字节视图
+         */
+        std::span<uint8_t> bytes() noexcept { return {m_data, m_rows * m_cols * item_size()}; }
+        /**
+         * @brief 获取数据区的只读字节视图
+         *
+         * 视图长度由 rows * cols * item_size() 计算得到。
+         *
+         * @return std::span<const uint8_t> 数据区只读字节视图
+         */
+        std::span<const uint8_t> bytes() const noexcept { return {m_data, m_rows * m_cols * item_size()}; }
         /** @brief 获取元素字节大小 */
         size_t item_size() const noexcept { return m_type & 0x1f; }
         /** @brief 获取类型标识 */
         size_t item_type() const noexcept { return m_type; }
+        /** @brief 是否拥有独立的数据区 */
+        bool owning() const noexcept { return m_size > 0; }
 
-        static std::shared_ptr<frame> make(size_t item_type, size_t rows, size_t cols);
+        static frame make(size_t item_type, size_t rows, size_t cols);
 
         template <class T>
             requires std::is_arithmetic_v<T>
-        static std::shared_ptr<frame> make(size_t rows, size_t cols);
+        static frame make(size_t rows, size_t cols);
+
+        /**
+         * @brief 转置 frame，返回新的 owning frame
+         *
+         * 声明在核心头文件中，实现在可选扩展头 <sensor/buffer+scalar.h> 里。
+         */
+        frame transpose() const;
+
+        /**
+         * @brief 原地转置 frame
+         *
+         * 声明在核心头文件中，实现在可选扩展头 <sensor/buffer+scalar.h> 里。
+         */
+        frame& transpose();
 
       private:
         size_t   m_type; ///< 编译期类型标识
         uint8_t* m_data; ///< 数据区首地址
-        size_t   m_size; ///< 数据区字节大小
+        size_t   m_size; ///< 数据区字节大小；为 0 表示不拥有 data 指向的内存
         size_t   m_rows; ///< 帧数
         size_t   m_cols; ///< 每帧通道数
     };
 
     /**
-     * @brief 获取从指定帧开始的连续 rows 帧的可写视图
-     *
-     * @param index 起始帧序号
-     * @param rows  连续帧数，默认为 1
-     * @return frame 引用 buffer 数据的 frame
-     */
-    frame operator[](size_t index, size_t rows = 1) noexcept
-    {
-        assert(index + rows <= m_count && "buffer::operator[]: index or rows out of range");
-        auto offset = index * m_channels * item_size();
-        auto size   = rows * m_channels * item_size();
-        return {m_type, bytes().data() + offset, size, rows, m_channels};
-    }
-
-    /**
      * @brief 获取从指定帧开始的连续 rows 帧的只读视图
+     *
+     * 返回的 frame 引用 buffer 数据，不拥有所有权（m_size == 0），因此不能复制或移动，
+     * 只能作为临时对象使用或绑定到 const 引用。
      *
      * @param index 起始帧序号
      * @param rows  连续帧数，默认为 1
@@ -346,8 +396,7 @@ class sensor::buffer
     {
         assert(index + rows <= m_count && "buffer::operator[]: index or rows out of range");
         auto offset = index * m_channels * item_size();
-        auto size   = rows * m_channels * item_size();
-        return {m_type, const_cast<uint8_t*>(bytes().data()) + offset, size, rows, m_channels};
+        return {m_type, const_cast<uint8_t*>(bytes().data()) + offset, 0, rows, m_channels};
     }
 
   private:
@@ -526,27 +575,22 @@ inline std::shared_ptr<sensor::buffer> sensor::buffer::make(double sample_rate, 
 /**
  * @brief 创建独立 owning frame 的工厂方法（显式类型参数版本）
  *
- * frame 对象与数据区在同一 uint8_t[] 内存块中分配，通过 shared_ptr 管理生命周期。
+ * 返回的 frame 拥有独立的数据区，析构时自动释放。
  *
  * @param item_type 编译期类型标识
  * @param rows      帧数
  * @param cols      每帧通道数
- * @return std::shared_ptr<frame> 管理 frame 生命周期的共享指针
+ * @return frame 拥有独立数据区的 frame 值对象
  */
-inline std::shared_ptr<sensor::buffer::frame> sensor::buffer::frame::make(size_t item_type, size_t rows, size_t cols)
+inline sensor::buffer::frame sensor::buffer::frame::make(size_t item_type, size_t rows, size_t cols)
 {
     auto item_size = item_type & 0x1f;
     assert(rows <= 16384 && cols <= 16384 && item_size <= 16 &&
            "frame::make: rows <= 16384, cols <= 16384, item_size <= 16 required");
 
     auto data_bytes = rows * cols * item_size;
-    auto bytes      = sizeof(frame) + data_bytes;
-    auto memo       = new uint8_t[bytes]();
-
-    auto data_ptr = memo + sizeof(frame);
-    auto f        = new (memo) frame(item_type, data_ptr, data_bytes, rows, cols);
-
-    return {f, [memo](frame*) { delete[] memo; }};
+    auto data       = data_bytes > 0 ? new uint8_t[data_bytes]() : nullptr;
+    return {item_type, data, data_bytes, rows, cols};
 }
 
 /**
@@ -555,11 +599,11 @@ inline std::shared_ptr<sensor::buffer::frame> sensor::buffer::frame::make(size_t
  * @tparam T 数据元素类型
  * @param rows 帧数
  * @param cols 每帧通道数
- * @return std::shared_ptr<frame> 管理 frame 生命周期的共享指针
+ * @return frame 拥有独立数据区的 frame 值对象
  */
 template <class T>
     requires std::is_arithmetic_v<T>
-inline std::shared_ptr<sensor::buffer::frame> sensor::buffer::frame::make(size_t rows, size_t cols)
+inline sensor::buffer::frame sensor::buffer::frame::make(size_t rows, size_t cols)
 {
     return make(buffer::type<T>(), rows, cols);
 }

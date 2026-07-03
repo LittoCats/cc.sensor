@@ -75,8 +75,8 @@ class mutating_proc final : public processor
     const std::shared_ptr<const buffer> process(const std::shared_ptr<const buffer>& buff) override
     {
         auto out = buffer::make<float>(buff->sample_rate(), buff->channels(), buff->stamp(), buff->count());
-        auto src = buff->span<float>();
-        auto dst = out->span<float>();
+        auto src = buff->view<float>();
+        auto dst = out->view<float>();
         for (size_t i = 0; i < src.size(); ++i)
         {
             dst[i] = src[i] * multiplier;
@@ -350,7 +350,7 @@ TEST_CASE("context schedule mutating chain")
     ctx->start();
 
     auto buf  = buffer::make<float>(1000.0, 1, 0, 3);
-    auto view = buf->span<float>();
+    auto view = buf->view<float>();
     view[0]   = 1.0f;
     view[1]   = 2.0f;
     view[2]   = 3.0f;
@@ -358,7 +358,7 @@ TEST_CASE("context schedule mutating chain")
     CHECK(ctx->schedule(mul.get(), buf));
 
     CHECK(rec->received.get() != nullptr);
-    auto result = rec->received->span<float>();
+    auto result = rec->received->view<float>();
     CHECK(result[0] == doctest::Approx(3.0f));
     CHECK(result[1] == doctest::Approx(6.0f));
     CHECK(result[2] == doctest::Approx(9.0f));
