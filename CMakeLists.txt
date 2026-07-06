@@ -28,6 +28,7 @@ add_library(sensor_context INTERFACE
     include/sensor/processable.h
     include/sensor/buffer.h
     include/sensor/buffer+scalar.h
+    include/sensor/scheduler.h
 )
 add_library(sensor::context ALIAS sensor_context)
 set_target_properties(sensor_context PROPERTIES EXPORT_NAME "context")
@@ -52,6 +53,7 @@ install(FILES
     include/sensor/processable.h
     include/sensor/buffer.h
     include/sensor/buffer+scalar.h
+    include/sensor/scheduler.h
     DESTINATION include/sensor
 )
 
@@ -84,6 +86,7 @@ if (EXISTS "${CMAKE_CURRENT_LIST_DIR}/__test__")
         "__test__/buffer.test.cc"
         "__test__/buffer+scalar.test.cc"
         "__test__/context.test.cc"
+        "__test__/scheduler.test.cc"
     )
     target_link_libraries(test PRIVATE sensor::context)
 endif ()

@@ -11,16 +11,15 @@
 
 #include <sensor/buffer.h>
 #include <sensor/processable.h>
+#include <sensor/scheduler.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <shared_mutex>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace sensor
@@ -108,6 +107,18 @@ class context final : public std::enable_shared_from_this<context>
 
     /// @brief 共享所有权的 processable 类型
     using processor = std::shared_ptr<sensor::processable>;
+
+    /**
+     * @brief 创建 context 实例
+     *
+     * @param dispatch 外部任务调度器
+     *
+     * @note context 必须由 std::shared_ptr 管理（继承 enable_shared_from_this），
+     *       推荐通过 std::make_shared<context>(dispatch) 创建。
+     *       若直接栈构造或裸 new，调用 shared_from_this() 将抛出 std::bad_weakptr。
+     */
+    explicit context(scheduler dispatch) : m_dispatch(std::move(dispatch)) { }
+    ~context() = default;
 
     context(const context&)            = delete;
     context& operator=(const context&) = delete;
@@ -200,8 +211,8 @@ class context final : public std::enable_shared_from_this<context>
         auto  child_it = std::find_if(children.begin(), children.end(),
                                       [&](const std::weak_ptr<processable>& w)
                                       {
-                                         auto s = w.lock();
-                                         return s && s.get() == dst.get();
+                                          auto s = w.lock();
+                                          return s && s.get() == dst.get();
                                       });
 
         if (child_it == children.end()) return false;
@@ -346,25 +357,9 @@ class context final : public std::enable_shared_from_this<context>
         return true;
     }
 
-  public:
-    /**
-     * @brief 创建 context 实例
-     *
-     * @param dispatch 外部任务调度器，签名与 relay::dispatch 一致：
-     *                 void(size_t type, std::function<void()>&& task)
-     *                 type 用于保证同一 processable 的任务串行执行
-     *
-     * @note context 必须由 std::shared_ptr 管理（继承 enable_shared_from_this），
-     *       推荐通过 std::make_shared<context>(dispatch) 创建。
-     *       若直接栈构造或裸 new，调用 shared_from_this() 将抛出 std::bad_weakptr。
-     */
-    explicit context(std::function<void(size_t, std::function<void()>&&)> dispatch) : m_dispatch(std::move(dispatch)) { }
-
-    ~context() = default;
-
   private:
-    std::atomic<bool>                                    m_running{false};
-    std::function<void(size_t, std::function<void()>&&)> m_dispatch; ///< 外部调度器
+    std::atomic<bool> m_running{false};
+    scheduler         m_dispatch;
 
     // ========== 处理器图存储结构与设计理由 ==========
     // m_graph_mtx：读写锁。connect 极少写，schedule 频繁读 → 允许多 reader 并发。

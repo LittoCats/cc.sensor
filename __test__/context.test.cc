@@ -1,7 +1,5 @@
 #include "sensor/context.h"
 #include "doctest.h"
-#include <atomic>
-#include <vector>
 
 using namespace sensor;
 
