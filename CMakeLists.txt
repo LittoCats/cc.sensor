@@ -25,7 +25,7 @@ include(CMakePackageConfigHelpers)
 include_directories(${CMAKE_CURRENT_LIST_DIR}/include)
 add_library(sensor_context INTERFACE
     include/sensor/context.h
-    include/sensor/processor.h
+    include/sensor/processable.h
     include/sensor/buffer.h
     include/sensor/buffer+scalar.h
 )
@@ -49,7 +49,7 @@ install(EXPORT sensor-targets
 
 install(FILES
     include/sensor/context.h
-    include/sensor/processor.h
+    include/sensor/processable.h
     include/sensor/buffer.h
     include/sensor/buffer+scalar.h
     DESTINATION include/sensor

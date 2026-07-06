@@ -5,9 +5,6 @@
 
 using namespace sensor;
 
-// 避免 processor::context() 成员函数名隐藏 sensor::context 类型
-using context_ptr = std::shared_ptr<sensor::context>;
-
 // ============================================================================
 // 同步 dispatch —— 在同线程立即执行任务，确保测试确定性
 // ============================================================================
@@ -17,42 +14,36 @@ static std::function<void(size_t, std::function<void()>&&)> sync_dispatch()
 }
 
 // ============================================================================
-// Mock processors
+// Mock processables
 // ============================================================================
 
-/** 透传 processor：原样返回输入 buffer */
-class pass_through final : public processor
+/** 透传 processable：原样返回输入 buffer */
+class pass_through final : public processable
 {
   public:
-    explicit pass_through(const context_ptr& ctx) : processor(ctx) {}
-
-    const std::shared_ptr<const buffer> process(const std::shared_ptr<const buffer>& buff) override
+    const buffer process(const buffer& buff) override
     {
         return buff;
     }
 };
 
-/** 空 sink processor：返回 nullptr，终止处理链 */
-class null_sink final : public processor
+/** 空 sink processable：返回 nullptr，终止处理链 */
+class null_sink final : public processable
 {
   public:
-    explicit null_sink(const context_ptr& ctx) : processor(ctx) {}
-
-    const std::shared_ptr<const buffer> process(const std::shared_ptr<const buffer>&) override
+    const buffer process(const buffer&) override
     {
         return nullptr;
     }
 };
 
-/** 计数 processor：记录被调用次数，原样返回 buffer */
-class counting_proc final : public processor
+/** 计数 processable：记录被调用次数，原样返回 buffer */
+class counting_proc final : public processable
 {
   public:
-    explicit counting_proc(const context_ptr& ctx) : processor(ctx) {}
-
     int call_count = 0;
 
-    const std::shared_ptr<const buffer> process(const std::shared_ptr<const buffer>& buff) override
+    const buffer process(const buffer& buff) override
     {
         ++call_count;
         return buff;
@@ -60,21 +51,19 @@ class counting_proc final : public processor
 };
 
 /**
- * 改标 processor：函数式数据流风格示例
+ * 改标 processable：函数式数据流风格示例
  *
  * 由于 process() 接收/返回的都是 const buffer，不能原地修改输入数据。
- * 此 processor 创建新 buffer，将变换结果写入后返回，体现"只读输入、产生新输出"的语义。
+ * 此 processable 创建新 buffer，将变换结果写入后返回，体现"只读输入、产生新输出"的语义。
  */
-class mutating_proc final : public processor
+class mutating_proc final : public processable
 {
   public:
-    explicit mutating_proc(const context_ptr& ctx) : processor(ctx) {}
-
     float multiplier = 2.0f;
 
-    const std::shared_ptr<const buffer> process(const std::shared_ptr<const buffer>& buff) override
+    const buffer process(const buffer& buff) override
     {
-        auto out = buffer::make<float>(buff->sample_rate(), buff->channels(), buff->stamp(), buff->count());
+        auto out = sensor::buffer::make<float>(buff->sample_rate(), buff->channels(), buff->stamp(), buff->count());
         auto src = buff->view<float>();
         auto dst = out->view<float>();
         for (size_t i = 0; i < src.size(); ++i)
@@ -85,15 +74,13 @@ class mutating_proc final : public processor
     }
 };
 
-/** 验证 processor：记录收到的 buffer 指针 */
-class verify_buffer_proc final : public processor
+/** 验证 processable：记录收到的 buffer 指针 */
+class verify_buffer_proc final : public processable
 {
   public:
-    explicit verify_buffer_proc(const context_ptr& ctx) : processor(ctx) {}
+    context::buffer received;
 
-    std::shared_ptr<const buffer> received;
-
-    const std::shared_ptr<const buffer> process(const std::shared_ptr<const buffer>& buff) override
+    const buffer process(const buffer& buff) override
     {
         received = buff;
         return buff;
@@ -122,8 +109,8 @@ TEST_CASE("context creation and lifecycle")
 TEST_CASE("context connect basic")
 {
     auto ctx = std::make_shared<context>(sync_dispatch());
-    auto src = std::make_shared<pass_through>(ctx);
-    auto dst = std::make_shared<null_sink>(ctx);
+    auto src = std::make_shared<pass_through>();
+    auto dst = std::make_shared<null_sink>();
 
     CHECK(ctx->connect(src, dst));
     CHECK(ctx->connect(src, dst)); // 幂等：重复连接同一边返回 true
@@ -132,7 +119,7 @@ TEST_CASE("context connect basic")
 TEST_CASE("context connect validation")
 {
     auto ctx = std::make_shared<context>(sync_dispatch());
-    auto src = std::make_shared<pass_through>(ctx);
+    auto src = std::make_shared<pass_through>();
 
     CHECK_FALSE(ctx->connect(nullptr, src));
     CHECK_FALSE(ctx->connect(src, nullptr));
@@ -141,24 +128,23 @@ TEST_CASE("context connect validation")
 
 TEST_CASE("context connect rejects multiple parents")
 {
-    auto ctx = std::make_shared<context>(sync_dispatch());
-    auto src1 = std::make_shared<pass_through>(ctx);
-    auto src2 = std::make_shared<pass_through>(ctx);
-    auto dst  = std::make_shared<null_sink>(ctx);
+    auto ctx  = std::make_shared<context>(sync_dispatch());
+    auto src1 = std::make_shared<pass_through>();
+    auto src2 = std::make_shared<pass_through>();
+    auto dst  = std::make_shared<null_sink>();
 
     CHECK(ctx->connect(src1, dst));
     CHECK_FALSE(ctx->connect(src2, dst)); // dst 入度已超过 1
 }
 
-TEST_CASE("context connect rejects foreign processors")
+TEST_CASE("context connect accepts any processable")
 {
-    auto ctx1 = std::make_shared<context>(sync_dispatch());
-    auto ctx2 = std::make_shared<context>(sync_dispatch());
-    auto src  = std::make_shared<pass_through>(ctx1);
-    auto dst  = std::make_shared<null_sink>(ctx2);
+    // processable 不再绑定 context，因此任何 processable 都可以被 connect
+    auto ctx  = std::make_shared<context>(sync_dispatch());
+    auto src  = std::make_shared<pass_through>();
+    auto dst  = std::make_shared<null_sink>();
 
-    CHECK_FALSE(ctx1->connect(src, dst));
-    CHECK_FALSE(ctx2->connect(src, dst));
+    CHECK(ctx->connect(src, dst));
 }
 
 // ============================================================================
@@ -167,13 +153,13 @@ TEST_CASE("context connect rejects foreign processors")
 TEST_CASE("context start prevents connect and disconnect")
 {
     auto ctx = std::make_shared<context>(sync_dispatch());
-    auto src = std::make_shared<pass_through>(ctx);
-    auto dst = std::make_shared<null_sink>(ctx);
+    auto src = std::make_shared<pass_through>();
+    auto dst = std::make_shared<null_sink>();
 
     CHECK(ctx->connect(src, dst));
     ctx->start();
 
-    auto extra = std::make_shared<null_sink>(ctx);
+    auto extra = std::make_shared<null_sink>();
     CHECK_FALSE(ctx->connect(src, extra));
     CHECK_FALSE(ctx->disconnect(src, dst));
 
@@ -187,8 +173,8 @@ TEST_CASE("context start prevents connect and disconnect")
 TEST_CASE("context disconnect basic")
 {
     auto ctx = std::make_shared<context>(sync_dispatch());
-    auto src = std::make_shared<pass_through>(ctx);
-    auto dst = std::make_shared<null_sink>(ctx);
+    auto src = std::make_shared<pass_through>();
+    auto dst = std::make_shared<null_sink>();
 
     CHECK(ctx->connect(src, dst));
     CHECK(ctx->disconnect(src, dst));
@@ -198,8 +184,8 @@ TEST_CASE("context disconnect basic")
 TEST_CASE("context disconnect removes isolated nodes")
 {
     auto ctx = std::make_shared<context>(sync_dispatch());
-    auto src = std::make_shared<pass_through>(ctx);
-    auto dst = std::make_shared<counting_proc>(ctx);
+    auto src = std::make_shared<pass_through>();
+    auto dst = std::make_shared<counting_proc>();
 
     CHECK(ctx->connect(src, dst));
     CHECK(ctx->disconnect(src, dst));
@@ -216,8 +202,8 @@ TEST_CASE("context disconnect removes isolated nodes")
 TEST_CASE("context schedule single processor")
 {
     auto ctx = std::make_shared<context>(sync_dispatch());
-    auto src = std::make_shared<pass_through>(ctx);
-    auto p   = std::make_shared<counting_proc>(ctx);
+    auto src = std::make_shared<pass_through>();
+    auto p   = std::make_shared<counting_proc>();
 
     CHECK(ctx->connect(src, p));
     ctx->start();
@@ -229,7 +215,7 @@ TEST_CASE("context schedule single processor")
 TEST_CASE("context schedule returns false when not running")
 {
     auto ctx = std::make_shared<context>(sync_dispatch());
-    auto p   = std::make_shared<pass_through>(ctx);
+    auto p   = std::make_shared<pass_through>();
 
     auto buf = buffer::make<float>(1000.0, 1, 0, 1);
     CHECK_FALSE(ctx->schedule(p.get(), buf));
@@ -237,13 +223,12 @@ TEST_CASE("context schedule returns false when not running")
 
 TEST_CASE("context schedule returns false for unknown processor")
 {
-    auto ctx1 = std::make_shared<context>(sync_dispatch());
-    auto ctx2 = std::make_shared<context>(sync_dispatch());
-    auto p    = std::make_shared<pass_through>(ctx2);
+    auto ctx = std::make_shared<context>(sync_dispatch());
+    auto p   = std::make_shared<pass_through>();
 
-    ctx1->start();
+    ctx->start();
     auto buf = buffer::make<float>(1000.0, 1, 0, 1);
-    CHECK_FALSE(ctx1->schedule(p.get(), buf));
+    CHECK_FALSE(ctx->schedule(p.get(), buf)); // p 未通过 connect 注册
 }
 
 TEST_CASE("context schedule returns false for nullptr processor")
@@ -261,9 +246,9 @@ TEST_CASE("context schedule returns false for nullptr processor")
 TEST_CASE("context schedule fan-out")
 {
     auto ctx  = std::make_shared<context>(sync_dispatch());
-    auto src  = std::make_shared<pass_through>(ctx);
-    auto dst1 = std::make_shared<counting_proc>(ctx);
-    auto dst2 = std::make_shared<counting_proc>(ctx);
+    auto src  = std::make_shared<pass_through>();
+    auto dst1 = std::make_shared<counting_proc>();
+    auto dst2 = std::make_shared<counting_proc>();
 
     CHECK(ctx->connect(src, dst1));
     CHECK(ctx->connect(src, dst2));
@@ -282,9 +267,9 @@ TEST_CASE("context schedule fan-out")
 TEST_CASE("context schedule chain")
 {
     auto ctx = std::make_shared<context>(sync_dispatch());
-    auto p1  = std::make_shared<pass_through>(ctx);
-    auto p2  = std::make_shared<pass_through>(ctx);
-    auto p3  = std::make_shared<counting_proc>(ctx);
+    auto p1  = std::make_shared<pass_through>();
+    auto p2  = std::make_shared<pass_through>();
+    auto p3  = std::make_shared<counting_proc>();
 
     CHECK(ctx->connect(p1, p2));
     CHECK(ctx->connect(p2, p3));
@@ -302,8 +287,8 @@ TEST_CASE("context schedule chain")
 TEST_CASE("context schedule nullptr stops chain")
 {
     auto ctx = std::make_shared<context>(sync_dispatch());
-    auto p1  = std::make_shared<null_sink>(ctx);
-    auto p2  = std::make_shared<counting_proc>(ctx);
+    auto p1  = std::make_shared<null_sink>();
+    auto p2  = std::make_shared<counting_proc>();
 
     CHECK(ctx->connect(p1, p2));
     ctx->start();
@@ -320,8 +305,8 @@ TEST_CASE("context schedule nullptr stops chain")
 TEST_CASE("context processor receives correct buffer")
 {
     auto ctx = std::make_shared<context>(sync_dispatch());
-    auto src = std::make_shared<pass_through>(ctx);
-    auto p   = std::make_shared<verify_buffer_proc>(ctx);
+    auto src = std::make_shared<pass_through>();
+    auto p   = std::make_shared<verify_buffer_proc>();
 
     CHECK(ctx->connect(src, p));
     ctx->start();
@@ -342,8 +327,8 @@ TEST_CASE("context processor receives correct buffer")
 TEST_CASE("context schedule mutating chain")
 {
     auto ctx = std::make_shared<context>(sync_dispatch());
-    auto mul = std::make_shared<mutating_proc>(ctx);
-    auto rec = std::make_shared<verify_buffer_proc>(ctx);
+    auto mul = std::make_shared<mutating_proc>();
+    auto rec = std::make_shared<verify_buffer_proc>();
 
     mul->multiplier = 3.0f;
     CHECK(ctx->connect(mul, rec));
@@ -370,9 +355,9 @@ TEST_CASE("context schedule mutating chain")
 TEST_CASE("context children cache versioning")
 {
     auto ctx  = std::make_shared<context>(sync_dispatch());
-    auto src  = std::make_shared<pass_through>(ctx);
-    auto dst1 = std::make_shared<counting_proc>(ctx);
-    auto dst2 = std::make_shared<counting_proc>(ctx);
+    auto src  = std::make_shared<pass_through>();
+    auto dst1 = std::make_shared<counting_proc>();
+    auto dst2 = std::make_shared<counting_proc>();
 
     CHECK(ctx->connect(src, dst1));
     ctx->start();
@@ -398,11 +383,11 @@ TEST_CASE("context children cache versioning")
 TEST_CASE("context schedule complex topology")
 {
     auto ctx = std::make_shared<context>(sync_dispatch());
-    auto src = std::make_shared<pass_through>(ctx);
-    auto a   = std::make_shared<counting_proc>(ctx);
-    auto b   = std::make_shared<counting_proc>(ctx);
-    auto c1  = std::make_shared<counting_proc>(ctx);
-    auto c2  = std::make_shared<counting_proc>(ctx);
+    auto src = std::make_shared<pass_through>();
+    auto a   = std::make_shared<counting_proc>();
+    auto b   = std::make_shared<counting_proc>();
+    auto c1  = std::make_shared<counting_proc>();
+    auto c2  = std::make_shared<counting_proc>();
 
     // src -> a -> c1
     // src -> b -> c2
@@ -427,15 +412,15 @@ TEST_CASE("context schedule complex topology")
 TEST_CASE("context keeps connected processors alive")
 {
     auto ctx = std::make_shared<context>(sync_dispatch());
-    auto src = std::make_shared<pass_through>(ctx);
-    auto dst = std::make_shared<counting_proc>(ctx);
+    auto src = std::make_shared<pass_through>();
+    auto dst = std::make_shared<counting_proc>();
 
     CHECK(ctx->connect(src, dst));
     ctx->start();
 
     // 释放测试代码中的 shared_ptr，context 仍应持有强引用
-    std::weak_ptr<processor> weak_src = src;
-    std::weak_ptr<processor> weak_dst = dst;
+    std::weak_ptr<processable> weak_src = src;
+    std::weak_ptr<processable> weak_dst = dst;
     src.reset();
     dst.reset();
 

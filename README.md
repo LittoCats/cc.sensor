@@ -9,12 +9,12 @@
 │  sensor::context — 有向图处理器流水线运行环境                │
 │  ┌──────────┐     ┌──────────┐     ┌──────────┐            │
 │  │ Source   │────>│ Filter   │────>│ Sink     │            │
-│  │processor │     │processor │     │processor │            │
+│  │processable│    │processable│    │processable│           │
 │  └──────────┘     └──────────┘     └──────────┘            │
 │        │                │                                      │
 │        └────────>┌──────────┐                                 │
 │                  │ Feature  │                                 │
-│                  │processor │                                 │
+│                  │processable│                                │
 │                  └──────────┘                                 │
 └─────────────────────────────────────────────────────────────┘
                            │
@@ -31,8 +31,8 @@
 | 组件 | 头文件 | 职责 |
 |------|--------|------|
 | `buffer` | `<sensor/buffer.h>` | 传感器时序数据的紧凑内存缓冲区（侵入式单块分配） |
-| `processor` | `<sensor/processor.h>` | 数据处理节点的抽象接口，函数式数据流语义 |
-| `context` | `<sensor/context.h>` | 管理 `processor` 有向图、生命周期与数据调度 |
+| `processable` | `<sensor/processable.h>` | 数据处理节点的纯虚接口，函数式数据流语义 |
+| `context` | `<sensor/context.h>` | 管理 `processable` 有向图、生命周期与数据调度 |
 
 可选扩展头：
 
@@ -137,18 +137,19 @@ auto v = f.view<float>();
 
 ---
 
-## sensor::processor — 数据处理器
+## sensor::processable — 数据处理器纯虚接口
 
 所有数据处理器的抽象基类。子类只需实现 `process()` 方法，专注于单节点逻辑，无需关心调度、线程同步或下游分发。
+
+`processable` 是一个纯虚接口，**不持有任何 context 引用**，不关心由哪个 context 调度自己。类似 `runnable` / `callable` 的概念：只定义处理能力，不定义执行环境。
 
 ### 设计语义
 
 ```cpp
-virtual const std::shared_ptr<const buffer> process(
-    const std::shared_ptr<const buffer>& buff) = 0;
+virtual const buffer process(const buffer& buff) = 0;
 ```
 
-- **`const buffer`**：输入数据在多个 processor / 多线程间共享，要求下游只读。若需变换数据，processor 应创建新 buffer（函数式数据流语义）。
+- **`const buffer`**：输入数据在多个 processable / 多线程间共享，要求下游只读。若需变换数据，processable 应创建新 buffer（函数式数据流语义）。
 - **`const shared_ptr`**：返回的引用句柄本身也不可修改，避免意外 `reset`/`reassign`，进一步保证共享数据在多线程环境下的安全性。
 
 ### 示例：自定义处理器
@@ -156,13 +157,11 @@ virtual const std::shared_ptr<const buffer> process(
 ```cpp
 #include <sensor/context.h>
 
-class filter_proc : public sensor::processor
+class filter_proc : public sensor::processable
 {
   public:
-    explicit filter_proc(const std::shared_ptr<sensor::context>& ctx) : processor(ctx) {}
-
-    const std::shared_ptr<const sensor::buffer> process(
-        const std::shared_ptr<const sensor::buffer>& buff) override
+    const sensor::processable::buffer process(
+        const sensor::processable::buffer& buff) override
     {
         auto out = sensor::buffer::make<float>(
             buff->sample_rate(), buff->channels(), buff->stamp(), buff->count());
@@ -182,21 +181,21 @@ class filter_proc : public sensor::processor
 
 ## sensor::context — 流水线运行环境
 
-管理一组 `processor` 实例，形成**入度 ≤ 1、出度任意**的有向处理图。支持 fan-out（广播到多个下游），禁止隐式 fan-in（合并需由专用 merge processor 实现）。
+管理一组 `processable` 实例，形成**入度 ≤ 1、出度任意**的有向处理图。支持 fan-out（广播到多个下游），禁止隐式 fan-in（合并需由专用 merge processable 实现）。
 
 ### 图模型约束
 
 | 约束 | 说明 |
 |------|------|
-| 入度 ≤ 1 | 每个 processor 最多一个上游 |
-| 出度任意 | 每个 processor 可有任意多个下游 |
+| 入度 ≤ 1 | 每个 processable 最多一个上游 |
+| 出度任意 | 每个 processable 可有任意多个下游 |
 | start 后冻结 | `start()` 后 `connect` / `disconnect` 返回 `false`，图结构不再变更 |
 | 孤立节点移除 | `disconnect` 后无上下游的节点自动从 context 中移除 |
 
 ### 调度语义
 
-- `schedule(proc, buff)` 将数据提交给指定 processor，自动驱动下游链式执行
-- 同一 processor 的所有 `process()` 调用保证**串行执行**（由外部调度器以 processor 地址为键实现）
+- `schedule(proc, buff)` 将数据提交给指定 processable，自动驱动下游链式执行
+- 同一 processable 的所有 `process()` 调用保证**串行执行**（由外部调度器以 processable 地址为键实现）
 - 采用**调度时快照**策略：已提交任务看到的是提交时刻的拓扑，不受后续改图影响
 - 稳态下子任务派发几乎**零锁开销**（版本化 children 缓存）
 
@@ -211,11 +210,11 @@ auto ctx = std::make_shared<context>([](size_t type, auto&& task) {
     task();  // 实际项目中可替换为 relay::dispatch(type, std::move(task))
 });
 
-// 2. 创建处理器
-auto src  = std::make_shared<source_proc>(ctx);
-auto filt = std::make_shared<filter_proc>(ctx);
-auto feat = std::make_shared<feature_proc>(ctx);
-auto sink = std::make_shared<sink_proc>(ctx);
+// 2. 创建处理器（processable 不绑定 context，可直接构造）
+auto src  = std::make_shared<source_proc>();
+auto filt = std::make_shared<filter_proc>();
+auto feat = std::make_shared<feature_proc>();
+auto sink = std::make_shared<sink_proc>();
 
 // 3. 构建处理图（start 前完成）
 ctx->connect(src, filt);
@@ -280,7 +279,7 @@ cmake --install build --config Release --prefix /path/to/install
 | 路径 | 说明 |
 |------|------|
 | `<prefix>/include/sensor/context.h` | 流水线上下文 |
-| `<prefix>/include/sensor/processor.h` | 处理器抽象基类 |
+| `<prefix>/include/sensor/processable.h` | 处理器纯虚接口 |
 | `<prefix>/include/sensor/buffer.h` | 缓冲区与 frame 视图 |
 | `<prefix>/include/sensor/buffer+scalar.h` | 帧级算术扩展（可选） |
 | `<prefix>/lib/cmake/sensor/sensor-targets.cmake` | 导出 target 定义 |
@@ -297,7 +296,7 @@ target_link_libraries(your_target PRIVATE sensor::context)
 
 ```cpp
 #include <sensor/buffer.h>
-#include <sensor/processor.h>
+#include <sensor/processable.h>
 #include <sensor/context.h>
 ```
 
