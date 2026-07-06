@@ -207,7 +207,7 @@ class filter_proc : public sensor::processor
 using namespace sensor;
 
 // 1. 创建上下文（传入调度器；这里用一个简单同步调度器示例）
-auto ctx = context::make([](size_t type, auto&& task) {
+auto ctx = std::make_shared<context>([](size_t type, auto&& task) {
     task();  // 实际项目中可替换为 relay::dispatch(type, std::move(task))
 });
 

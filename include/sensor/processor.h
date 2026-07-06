@@ -64,6 +64,8 @@ class processor
     /** @brief 获取持有的 context 实例（弱引用提升，可能返回 nullptr） */
     const std::shared_ptr<context> context() const { return m_ctx.lock(); }
 
+    using buffer = std::shared_ptr<const sensor::buffer>;
+
     /**
      * @brief 数据处理入口纯虚函数
      *
@@ -85,7 +87,7 @@ class processor
      * - 禁止在该方法内执行阻塞 IO
      * - 大计算量任务建议拆分分批处理
      */
-    virtual const std::shared_ptr<const buffer> process(const std::shared_ptr<const buffer>& buff) = 0;
+    virtual const buffer process(const buffer& buff) = 0;
 
   private:
     /** @brief context 弱引用，避免循环引用 */

@@ -40,7 +40,7 @@ namespace sensor
  *
  * 典型用法：
  * @code
- *   auto ctx = context::make([](size_t type, auto&& task) {
+ *   auto ctx = std::make_shared<context>([](size_t type, auto&& task) {
  *       relay::dispatch(type, std::move(task));
  *   });
  *   auto src  = std::make_shared<SomeSourceProcessor>(ctx);
@@ -99,25 +99,13 @@ namespace sensor
  *   - 节点可通过 disconnect 动态移除：当一个节点不再有任何上游和下游时，会被自动从 context 中移除
  *   - 只要节点还在图中（通过 connect 加入且未被 disconnect 移除），只要 context 还活着，它就不会被析构
  */
-class context final
+class context final : public std::enable_shared_from_this<context>
 {
   public:
-    /**
-     * @brief 创建 context 实例
-     *
-     * @param dispatch 外部任务调度器，签名与 relay::dispatch 一致：
-     *                 void(size_t type, std::function<void()>&& task)
-     *                 type 用于保证同一 processor 的任务串行执行
-     */
-    static std::shared_ptr<context> make(std::function<void(size_t, std::function<void()>&&)> dispatch)
-    {
-        auto ctx      = std::shared_ptr<context>(new context(std::move(dispatch)));
-        ctx->m_shared = ctx;
-        return ctx;
-    }
-
-    /** @brief 获取自身的 shared_ptr */
-    std::shared_ptr<context> shared() { return m_shared.lock(); }
+    context(const context&)            = delete;
+    context& operator=(const context&) = delete;
+    context(context&&)                 = delete;
+    context& operator=(context&&)      = delete;
 
     /** @brief 当前是否处于运行状态 */
     bool is_running() const { return m_running.load(std::memory_order_relaxed); }
@@ -333,7 +321,7 @@ class context final
         }
 
         std::weak_ptr<processor> welf = proc;
-        std::weak_ptr<context>   wctx = m_shared;
+        std::weak_ptr<context>   wctx = shared_from_this();
         // 使用 processor 地址作为调度 type，保证同一 processor 任务串行
         m_dispatch(reinterpret_cast<size_t>(proc.get()),
                    [welf, wctx, buff, children_vec = std::move(children_vec)]()
@@ -357,14 +345,27 @@ class context final
         return true;
     }
 
-  private:
+  public:
+    /**
+     * @brief 创建 context 实例
+     *
+     * @param dispatch 外部任务调度器，签名与 relay::dispatch 一致：
+     *                 void(size_t type, std::function<void()>&& task)
+     *                 type 用于保证同一 processor 的任务串行执行
+     *
+     * @note context 必须由 std::shared_ptr 管理（继承 enable_shared_from_this），
+     *       推荐通过 std::make_shared<context>(dispatch) 创建。
+     *       若直接栈构造或裸 new，调用 shared_from_this() 将抛出 std::bad_weakptr。
+     */
     explicit context(std::function<void(size_t, std::function<void()>&&)> dispatch)
         : m_dispatch(std::move(dispatch))
     {
     }
 
+    ~context() = default;
+
+  private:
     std::atomic<bool>                                    m_running{false};
-    std::weak_ptr<context>                               m_shared;   ///< 自身的弱引用
     std::function<void(size_t, std::function<void()>&&)> m_dispatch; ///< 外部调度器
 
     // ========== 处理器图存储结构与设计理由 ==========

@@ -4,10 +4,19 @@
  * @created     : Thursday Jul 02, 2026 16:48:36
  *
  * @uuid        : 2e5990ddedfc72434d1bb2bcc4060634
+ *
+ * @note 关于 include guard
+ *
+ * 本文件与后续 buffer+simd.h、buffer+wgpu.h 等扩展头共享同一个 include guard：
+ *   SENSOR_BUFFER_FRAME_HELPER
+ *
+ * 原因：这些头文件都为 buffer::frame 的同一组扩展方法（如标量/帧算术、转置等）
+ * 提供不同实现（标量循环、SIMD、GPU）。它们彼此之间是互斥的，不能同时被 include，
+ * 否则会导致 frame 扩展方法的重复定义。共享 guard 可确保任意时刻只有一个实现生效。
  */
 
-#ifndef SENSOR_BUFFER_SCALAR_H
-#define SENSOR_BUFFER_SCALAR_H
+#ifndef SENSOR_BUFFER_FRAME_HELPER
+#define SENSOR_BUFFER_FRAME_HELPER
 
 #include <sensor/buffer.h>
 
@@ -547,4 +556,4 @@ inline buffer::frame& buffer::frame::transpose()
 
 } // namespace sensor
 
-#endif /* end of include guard SENSOR_BUFFER_SCALAR_H */
+#endif /* end of include guard SENSOR_BUFFER_FRAME_HELPER */

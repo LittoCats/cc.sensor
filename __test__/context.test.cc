@@ -105,7 +105,7 @@ class verify_buffer_proc final : public processor
 // ============================================================================
 TEST_CASE("context creation and lifecycle")
 {
-    auto ctx = context::make(sync_dispatch());
+    auto ctx = std::make_shared<context>(sync_dispatch());
     CHECK(ctx.get() != nullptr);
     CHECK_FALSE(ctx->is_running());
 
@@ -121,7 +121,7 @@ TEST_CASE("context creation and lifecycle")
 // ============================================================================
 TEST_CASE("context connect basic")
 {
-    auto ctx = context::make(sync_dispatch());
+    auto ctx = std::make_shared<context>(sync_dispatch());
     auto src = std::make_shared<pass_through>(ctx);
     auto dst = std::make_shared<null_sink>(ctx);
 
@@ -131,7 +131,7 @@ TEST_CASE("context connect basic")
 
 TEST_CASE("context connect validation")
 {
-    auto ctx = context::make(sync_dispatch());
+    auto ctx = std::make_shared<context>(sync_dispatch());
     auto src = std::make_shared<pass_through>(ctx);
 
     CHECK_FALSE(ctx->connect(nullptr, src));
@@ -141,7 +141,7 @@ TEST_CASE("context connect validation")
 
 TEST_CASE("context connect rejects multiple parents")
 {
-    auto ctx = context::make(sync_dispatch());
+    auto ctx = std::make_shared<context>(sync_dispatch());
     auto src1 = std::make_shared<pass_through>(ctx);
     auto src2 = std::make_shared<pass_through>(ctx);
     auto dst  = std::make_shared<null_sink>(ctx);
@@ -152,8 +152,8 @@ TEST_CASE("context connect rejects multiple parents")
 
 TEST_CASE("context connect rejects foreign processors")
 {
-    auto ctx1 = context::make(sync_dispatch());
-    auto ctx2 = context::make(sync_dispatch());
+    auto ctx1 = std::make_shared<context>(sync_dispatch());
+    auto ctx2 = std::make_shared<context>(sync_dispatch());
     auto src  = std::make_shared<pass_through>(ctx1);
     auto dst  = std::make_shared<null_sink>(ctx2);
 
@@ -166,7 +166,7 @@ TEST_CASE("context connect rejects foreign processors")
 // ============================================================================
 TEST_CASE("context start prevents connect and disconnect")
 {
-    auto ctx = context::make(sync_dispatch());
+    auto ctx = std::make_shared<context>(sync_dispatch());
     auto src = std::make_shared<pass_through>(ctx);
     auto dst = std::make_shared<null_sink>(ctx);
 
@@ -186,7 +186,7 @@ TEST_CASE("context start prevents connect and disconnect")
 // ============================================================================
 TEST_CASE("context disconnect basic")
 {
-    auto ctx = context::make(sync_dispatch());
+    auto ctx = std::make_shared<context>(sync_dispatch());
     auto src = std::make_shared<pass_through>(ctx);
     auto dst = std::make_shared<null_sink>(ctx);
 
@@ -197,7 +197,7 @@ TEST_CASE("context disconnect basic")
 
 TEST_CASE("context disconnect removes isolated nodes")
 {
-    auto ctx = context::make(sync_dispatch());
+    auto ctx = std::make_shared<context>(sync_dispatch());
     auto src = std::make_shared<pass_through>(ctx);
     auto dst = std::make_shared<counting_proc>(ctx);
 
@@ -215,7 +215,7 @@ TEST_CASE("context disconnect removes isolated nodes")
 // ============================================================================
 TEST_CASE("context schedule single processor")
 {
-    auto ctx = context::make(sync_dispatch());
+    auto ctx = std::make_shared<context>(sync_dispatch());
     auto src = std::make_shared<pass_through>(ctx);
     auto p   = std::make_shared<counting_proc>(ctx);
 
@@ -228,7 +228,7 @@ TEST_CASE("context schedule single processor")
 
 TEST_CASE("context schedule returns false when not running")
 {
-    auto ctx = context::make(sync_dispatch());
+    auto ctx = std::make_shared<context>(sync_dispatch());
     auto p   = std::make_shared<pass_through>(ctx);
 
     auto buf = buffer::make<float>(1000.0, 1, 0, 1);
@@ -237,8 +237,8 @@ TEST_CASE("context schedule returns false when not running")
 
 TEST_CASE("context schedule returns false for unknown processor")
 {
-    auto ctx1 = context::make(sync_dispatch());
-    auto ctx2 = context::make(sync_dispatch());
+    auto ctx1 = std::make_shared<context>(sync_dispatch());
+    auto ctx2 = std::make_shared<context>(sync_dispatch());
     auto p    = std::make_shared<pass_through>(ctx2);
 
     ctx1->start();
@@ -248,7 +248,7 @@ TEST_CASE("context schedule returns false for unknown processor")
 
 TEST_CASE("context schedule returns false for nullptr processor")
 {
-    auto ctx = context::make(sync_dispatch());
+    auto ctx = std::make_shared<context>(sync_dispatch());
     ctx->start();
 
     auto buf = buffer::make<float>(1000.0, 1, 0, 1);
@@ -260,7 +260,7 @@ TEST_CASE("context schedule returns false for nullptr processor")
 // ============================================================================
 TEST_CASE("context schedule fan-out")
 {
-    auto ctx  = context::make(sync_dispatch());
+    auto ctx  = std::make_shared<context>(sync_dispatch());
     auto src  = std::make_shared<pass_through>(ctx);
     auto dst1 = std::make_shared<counting_proc>(ctx);
     auto dst2 = std::make_shared<counting_proc>(ctx);
@@ -281,7 +281,7 @@ TEST_CASE("context schedule fan-out")
 // ============================================================================
 TEST_CASE("context schedule chain")
 {
-    auto ctx = context::make(sync_dispatch());
+    auto ctx = std::make_shared<context>(sync_dispatch());
     auto p1  = std::make_shared<pass_through>(ctx);
     auto p2  = std::make_shared<pass_through>(ctx);
     auto p3  = std::make_shared<counting_proc>(ctx);
@@ -301,7 +301,7 @@ TEST_CASE("context schedule chain")
 // ============================================================================
 TEST_CASE("context schedule nullptr stops chain")
 {
-    auto ctx = context::make(sync_dispatch());
+    auto ctx = std::make_shared<context>(sync_dispatch());
     auto p1  = std::make_shared<null_sink>(ctx);
     auto p2  = std::make_shared<counting_proc>(ctx);
 
@@ -319,7 +319,7 @@ TEST_CASE("context schedule nullptr stops chain")
 // ============================================================================
 TEST_CASE("context processor receives correct buffer")
 {
-    auto ctx = context::make(sync_dispatch());
+    auto ctx = std::make_shared<context>(sync_dispatch());
     auto src = std::make_shared<pass_through>(ctx);
     auto p   = std::make_shared<verify_buffer_proc>(ctx);
 
@@ -341,7 +341,7 @@ TEST_CASE("context processor receives correct buffer")
 // ============================================================================
 TEST_CASE("context schedule mutating chain")
 {
-    auto ctx = context::make(sync_dispatch());
+    auto ctx = std::make_shared<context>(sync_dispatch());
     auto mul = std::make_shared<mutating_proc>(ctx);
     auto rec = std::make_shared<verify_buffer_proc>(ctx);
 
@@ -369,7 +369,7 @@ TEST_CASE("context schedule mutating chain")
 // ============================================================================
 TEST_CASE("context children cache versioning")
 {
-    auto ctx  = context::make(sync_dispatch());
+    auto ctx  = std::make_shared<context>(sync_dispatch());
     auto src  = std::make_shared<pass_through>(ctx);
     auto dst1 = std::make_shared<counting_proc>(ctx);
     auto dst2 = std::make_shared<counting_proc>(ctx);
@@ -397,7 +397,7 @@ TEST_CASE("context children cache versioning")
 // ============================================================================
 TEST_CASE("context schedule complex topology")
 {
-    auto ctx = context::make(sync_dispatch());
+    auto ctx = std::make_shared<context>(sync_dispatch());
     auto src = std::make_shared<pass_through>(ctx);
     auto a   = std::make_shared<counting_proc>(ctx);
     auto b   = std::make_shared<counting_proc>(ctx);
@@ -426,7 +426,7 @@ TEST_CASE("context schedule complex topology")
 // ============================================================================
 TEST_CASE("context keeps connected processors alive")
 {
-    auto ctx = context::make(sync_dispatch());
+    auto ctx = std::make_shared<context>(sync_dispatch());
     auto src = std::make_shared<pass_through>(ctx);
     auto dst = std::make_shared<counting_proc>(ctx);
 
